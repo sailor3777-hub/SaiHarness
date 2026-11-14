@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-SaiHarness is a PySide6 desktop harness for local LLMs served by LM Studio (OpenAI-compatible API, default `localhost:1234`). Python 3.14, venv in `.venv`, deps in `requirements.txt` (httpx, markdown-it-py, mcp, PySide6). This is the English version: UI text, model prompts, tool descriptions, comments, tests and docs are in English. The user writes to Claude in Russian; answer in Russian. Git repo: private `https://github.com/sailor3777-hub/SaiHarness`; this English version is the branch `en`, the Russian version is `main` (the two are not kept in sync automatically). `data/`, `data_backup/`, `.venv/`, `test_sandbox/`, `.env` are in `.gitignore`. Workflow: after a finished change, show the diff and a proposed commit message, commit and push only after the user confirms.
+SaiHarness is a PySide6 desktop harness for local LLMs served by LM Studio (OpenAI-compatible API, default `localhost:1234`). Python 3.14, venv in `.venv`, deps in `requirements.txt` (httpx, markdown-it-py, mcp, PySide6). This is the English version: UI text, model prompts, tool descriptions, comments, tests and docs are in English. The user writes to Claude in Russian; answer in Russian. Git repo: `https://github.com/sailor3777-hub/SaiHarness`, branch `main` (the English version; the old Russian version is only in the history, before 2026-10-21, and is no longer developed). `data/`, `data_backup/`, `.venv/`, `test_sandbox/`, `.env` are in `.gitignore`. Workflow: after a finished change, show the diff and a proposed commit message, commit and push only after the user confirms.
 
 ## Commands
 
