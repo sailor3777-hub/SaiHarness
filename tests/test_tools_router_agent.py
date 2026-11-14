@@ -5,7 +5,8 @@ from core import db, llm
 db.DB_PATH = pathlib.Path(tempfile.mkdtemp()) / "t22.db"
 from core.mcp_manager import ToolInfo
 from core.tools import (Catalog, ToolRouter, META_TOOLS, signature, validate_arguments, meta_tools_tokens,
-                        schema_tokens, default_policy, MAX_RESULT_CHARS, CATALOG_MAX_LISTED)
+                        schema_tokens, default_policy, MAX_RESULT_CHARS, CATALOG_MAX_LISTED,
+                        parse_text_tool_calls, describe_call)
 from core.context_builder import build_messages, history_messages
 from worker import ChatStreamer
 
@@ -82,6 +83,19 @@ check("call_tool: broken JSON", r.handle("call_tool", '{"name": "tb.calc", "argu
 check("call_tool: arguments not an object", r.handle("call_tool", '[1,2]').startswith("ERROR: the arguments must be a JSON object"))
 check("calling a tool directly by name (the model got the form wrong)", r.handle("tb.calc", '{"expression": "4"}') == "result")
 check("unknown function", "function \"hack\"" in r.handle("hack", "{}"))
+check("call_tool: arguments next to tool (no \"arguments\" key)", r.handle("call_tool", '{"tool": "tb.fs_read", "path": "a.txt", "max_chars": 50}') == "result" and fm.calls[-1][2] == {"path": "a.txt", "max_chars": 50}, fm.calls[-1])
+check("call_tool: flat arguments in the chat line", describe_call("call_tool", '{"tool": "tb.fs_read", "path": "a.txt"}') == 'tb.fs_read({"path": "a.txt"})')
+check("direct call with \"_\" instead of the dot", r.handle("tb_calc", '{"expression": "5"}') == "result" and fm.calls[-1][2] == {"expression": "5"})
+check("get: \"_\" form is not guessed when ambiguous", Catalog([T("a_b", "c", "", {}), T("a", "b_c", "", {})]).get("a_b_c") is None)
+xml = 'Let me open it.\n<tool_call>\n<function=call_tool>\n<parameter=tool>\ntb.fs_read\n</parameter>\n<parameter=path>\nC:/x/a.txt\n</parameter>\n<parameter=max_chars>\n2500\n</parameter>\n</function>\n</tool_call>'
+txt, calls = parse_text_tool_calls(xml)
+check("text call: XML form", txt == "Let me open it." and len(calls) == 1 and calls[0]["name"] == "call_tool"
+      and json.loads(calls[0]["arguments"]) == {"tool": "tb.fs_read", "path": "C:/x/a.txt", "max_chars": 2500}, calls)
+txt, calls = parse_text_tool_calls('<tool_call>\n<function=tb_calc>\n<parameter=expression>\n1+1\n</parameter>\n</function')
+check("text call: cut off at the end", txt == "" and calls and json.loads(calls[0]["arguments"]) == {"expression": "1+1"}, calls)
+txt, calls = parse_text_tool_calls('<tool_call>{"name": "tb.calc", "arguments": {"expression": "7"}}</tool_call><tool_call>{"name": "find_tool", "arguments": {"query": "x"}}</tool_call>')
+check("text call: JSON form, two calls", [c["name"] for c in calls] == ["tb.calc", "find_tool"] and calls[0]["id"] != calls[1]["id"], calls)
+check("text call: plain text untouched", parse_text_tool_calls("no calls here") == ("no calls here", []) and parse_text_tool_calls("<tool_call> junk")[1] == [])
 fm.reply = ("x" * (MAX_RESULT_CHARS + 500), False); out = r.handle("call_tool", '{"name": "tb.calc", "arguments": {"expression": "1"}}')
 check("a long result is truncated", len(out) < MAX_RESULT_CHARS + 120 and "[truncated: showing 12000 of 12500" in out)
 fm.reply = ("file not found", True); check("a tool error is marked", r.handle("call_tool", '{"name": "tb.calc", "arguments": {"expression": "1"}}') == "ERROR: file not found")
@@ -238,6 +252,30 @@ check("agent: the 3rd request contains the whole chain", [m["role"] for m in req
 check("agent: tools were sent in every request", all(r.get("tools") == META_TOOLS for r in script.requests))
 ev = run_agent(Script([[{"choices": [{"delta": {"content": "just an answer"}}]}]]), router, tools=None)
 check("without tools: a plain answer, no tools", ev["done"] == [1] and not ev["rounds"])
+fm.calls.clear()
+script = Script([
+    [{"choices": [{"delta": {"content": "Checking.\n<tool_call>\n<function=call_tool>\n<parameter=tool>\ntb.calc\n</parameter>\n<parameter=expression>\n1+1\n</parameter>\n</function>\n</tool_call>"}}]}],
+    [{"choices": [{"delta": {"content": "It is 2"}}]}]])
+ev = run_agent(script, router)
+check("agent: a call written as text is run, the reply goes on", ev["done"] == [1] and len(ev["rounds"]) == 1
+      and fm.calls and fm.calls[-1][2] == {"expression": "1+1"} and ev["rounds"][0][0]["content"] == "Checking."
+      and len(script.requests) == 2, (ev["rounds"], fm.calls))
+fm.calls.clear()
+script = Script([
+    [{"choices": [{"delta": {"reasoning_content": "Checking.\n<tool_call>\n<function=call_tool>\n<parameter=tool>\ntb.calc\n</parameter>\n<parameter=arguments>\n{\"expression\": \"2+2\"}\n</parameter>\n</function>\n</tool_call>"}}]}],
+    [{"choices": [{"delta": {"content": "It is 4"}}]}]])
+ev = run_agent(script, router)
+check("agent: a text call that arrived as reasoning is run too", ev["done"] == [1] and len(ev["rounds"]) == 1
+      and fm.calls and fm.calls[-1][2] == {"expression": "2+2"} and ev["rounds"][0][0]["reasoning"] == "Checking."
+      and ev["rounds"][0][0]["content"] == "" and len(script.requests) == 2, (ev["rounds"], fm.calls))
+fm.calls.clear()
+script = Script([[{"choices": [{"delta": {"reasoning_content": "maybe <tool_call>{\"name\": \"tb.calc\", \"arguments\": {\"expression\": \"1\"}}</tool_call>"}}]},
+                  {"choices": [{"delta": {"content": "Final answer."}}]}]])
+ev = run_agent(script, router)
+check("agent: a call in the reasoning is ignored when there is a real answer", ev["done"] == [1] and not ev["rounds"]
+      and not fm.calls and len(script.requests) == 1, ev["rounds"])
+ev = run_agent(Script([[{"choices": [{"delta": {"content": "<tool_call>{\"name\": \"tb.calc\"}</tool_call>"}}]}]]), router, tools=None)
+check("without tools: a text call is not run", ev["done"] == [1] and not ev["rounds"])
 from worker import LIMIT_NUDGE
 check("default step limit is 16", ChatStreamer.MAX_STEPS == 16 and db.DEFAULT_MAX_STEPS == 16)
 script = Script([[call(f"loop{i}", "find_tool", {"query": "x"})] for i in range(ChatStreamer.MAX_STEPS)]

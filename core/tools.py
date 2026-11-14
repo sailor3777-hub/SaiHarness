@@ -151,6 +151,70 @@ def _tool_arg(args: dict):
     return args.get("tool") if args.get("tool") else args.get("name")
 
 
+def _inner_args(args: dict):
+    """Arguments of the real tool from call_tool's own arguments. Small models often put them next to tool
+    instead of inside "arguments" (call_tool(tool=..., url=...)): then the other keys are the arguments."""
+    if "arguments" in args:
+        return args["arguments"]
+    name_key = "tool" if args.get("tool") else "name"
+    flat = {k: v for k, v in args.items() if k != name_key}
+    return flat or None
+
+
+_TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
+_XML_FUNCTION = re.compile(r"<function=([^>\s]+)\s*>(.*?)(?:</function\s*>|</function\s*$|$)", re.S)
+_XML_PARAMETER = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)(?:</parameter>|(?=<parameter=)|(?=</function)|$)", re.S)
+
+
+def _param_value(text: str):
+    """A parameter written as text: a number, true/false or an object are read as JSON, the rest stays a string."""
+    text = text.strip()
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    return text if isinstance(value, str) and not text.startswith('"') else value
+
+
+def parse_text_tool_calls(content: str) -> tuple[str, list[dict]]:
+    """Tool calls the model wrote as text instead of a real call (LM Studio did not recognize them).
+
+    Qwen models sometimes write <tool_call><function=name><parameter=k>v</parameter></function></tool_call>
+    (or <tool_call>{"name": ..., "arguments": {...}}</tool_call>) into the answer itself; without this the reply
+    ends there and the model "stops". Returns the text before the first call and the calls in the format of
+    llm.stream_chat (id, name, arguments as a JSON string); no calls = the text unchanged and an empty list.
+    """
+    start = content.find("<tool_call>")
+    if start < 0:
+        return content, []
+    calls = []
+    for block in _TEXT_CALL.findall(content[start:]):
+        name, args = None, None
+        if block.startswith("{"):
+            try:
+                data = json.loads(block)
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("name"), str):
+                name, args = data["name"], data.get("arguments") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        pass
+        else:
+            m = _XML_FUNCTION.search(block)
+            if m:
+                name = m.group(1).strip()
+                args = {k.strip(): _param_value(v) for k, v in _XML_PARAMETER.findall(m.group(2))}
+        if name:
+            calls.append({"id": f"text-call-{len(calls) + 1}", "name": name,
+                          "arguments": json.dumps(args if args is not None else {}, ensure_ascii=False)})
+    if not calls:
+        return content, []
+    return content[:start].rstrip(), calls
+
+
 def describe_call(name: str, arguments: str) -> str:
     """A short line about the call for the chat: what exactly the model asked for."""
     try:
@@ -164,7 +228,7 @@ def describe_call(name: str, arguments: str) -> str:
     if name == "describe_tool":
         return f"tool schema {_tool_arg(args) or ''}"
     if name == "call_tool":
-        inner = args.get("arguments")
+        inner = _inner_args(args)
         return f"{_tool_arg(args) or '?'}({_compact(inner) if inner not in (None, {}) else ''})"
     return f"{name}({_compact(args) if args else ''})"
 
@@ -208,7 +272,11 @@ class Catalog:
         if lowered:
             return lowered[0]
         bare = [t for t in self.tools if t.name.lower() == name.lower()]
-        return bare[0] if len(bare) == 1 else None
+        if len(bare) == 1:
+            return bare[0]
+        # "toolbox_web_extract": the model replaced the dot with "_" (function names in its training data have no dots)
+        flat = [t for t in self.tools if t.id.replace(".", "_").lower() == name.lower()]
+        return flat[0] if len(flat) == 1 else None
 
     def line(self, tool: ToolInfo) -> str:
         desc = _short(tool.description, DESCRIPTION_MAX)
@@ -304,7 +372,7 @@ class ToolRouter:
         if name == "describe_tool":
             return self._describe(_tool_arg(args))
         if name == "call_tool":
-            return self._call(_tool_arg(args), args.get("arguments"))
+            return self._call(_tool_arg(args), _inner_args(args))
         if name == "delegate":
             return self._delegate(args.get("agent"), args.get("task"))
         if self.catalog.get(name):  # the model called a tool directly: run it, that is clearly what it meant

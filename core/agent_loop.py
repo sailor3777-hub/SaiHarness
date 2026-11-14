@@ -8,6 +8,7 @@ import threading
 from core import diag, llm
 from core.context_builder import estimate_request_tokens
 from core.db import DEFAULT_MAX_STEPS
+from core.tools import parse_text_tool_calls
 
 CONTEXT_SAFETY = 1.15  # margin for token estimate error (on average it underestimates code by 15-20%)
 
@@ -114,6 +115,12 @@ class AgentLoop:
                 self.on_delta(kind, payload)
             if self.cancel.is_set():
                 return False
+            if not calls and not blocks and use_tools:  # the model wrote the call as text: LM Studio did not recognize it
+                self.content, calls = parse_text_tool_calls(self.content)
+                if not calls and not self.content.strip():
+                    # Qwen 3.5 answering without thinking: no </think>, so LM Studio streams the whole answer,
+                    # call included, as reasoning (and does not parse the call there); without this the reply stops
+                    self.reasoning, calls = parse_text_tool_calls(self.reasoning)
             if not calls or not use_tools:
                 return True
             api_calls = [
