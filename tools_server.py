@@ -21,7 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import office, shell  # noqa: E402
+from core import office, shell, textfile  # noqa: E402
 from core.docs import is_document_name, read_document  # noqa: E402
 from core.files import IGNORE_DIRS, decode_for_edit, looks_binary_by_name, read_text_file  # noqa: E402
 from core.markers import ERROR_PREFIX, NOT_FOUND  # noqa: E402
@@ -651,6 +651,20 @@ def _new_file_path(path: str) -> Path:
 
 
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False)
+
+
+@tool("Writes a text file: code, script, HTML, config (.py, .ps1, .html, .js, .json, .md, .txt, ...). content is the "
+      "whole file text as is, no escaping. Encoding and line breaks are chosen for you: a new file is UTF-8 (a .ps1 "
+      "with BOM, Windows scripts with CRLF), an existing one keeps its own. An existing file is not overwritten unless "
+      "overwrite=true (the old one is kept as .bak); append=true adds content to the end (to write a long file in "
+      "parts, split it at line ends). encoding: empty (auto), utf-8, utf-8-bom or cp1251. The path is absolute (a "
+      "relative one starts from the first allowed folder); missing folders are created. Python and JSON are checked "
+      "for syntax. Use fs_replace to change a part of a file.", WRITE)
+def fs_write(path: str, content: str, overwrite: bool = False, append: bool = False, encoding: str = "") -> str:
+    if not path.strip():
+        return ERROR_PREFIX + "path is empty."
+    text, reason = textfile.write_text(_new_file_path(path), content, overwrite, append, encoding)
+    return text if text else ERROR_PREFIX + f"{reason}"
 
 
 @tool("Creates a Word document (.docx) from Markdown text: # headings, paragraphs, **bold**, *italic*, `code`, lists "

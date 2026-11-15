@@ -64,7 +64,7 @@ DEFAULT_CHAT_TOOLS: tuple[str, ...] = ("toolbox.memory_search", "toolbox.memory_
 # Tool groups for the Tools tab, by tool name. A UI grouping only: registration and execution do not use it.
 # A tool not listed here goes to OTHER_GROUP.
 TOOL_GROUPS: dict[str, tuple[str, ...]] = {
-    "Files": ("fs_roots", "fs_list", "fs_read", "fs_search", "fs_replace"),
+    "Files": ("fs_roots", "fs_list", "fs_read", "fs_search", "fs_replace", "fs_write"),
     "Memory": ("memory_search", "memory_topics", "memory_read", "memory_save", "memory_delete"),
     "Web": ("web_search", "web_search_internet", "web_extract"),
     "Shell": ("shell_run", "shell_output", "shell_stop"),

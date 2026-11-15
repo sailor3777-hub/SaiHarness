@@ -10,7 +10,9 @@ LINE_WIDTH = 100  # longer lines are not shown: the window fits the longest line
 VALUE_PREVIEW_MAX = 700  # how many characters of one argument to show in the window
 ARG_LABELS = {  # readable argument labels for the confirmation window
     "toolbox.fs_replace": {"path": "File", "old": "Was", "new": "Will be"},
-    "toolbox.notes_write": {"name": "Note", "content": "Text"},
+    "toolbox.fs_write": {"path": "File", "content": "Text", "overwrite": "Replace existing", "append": "Add to the end",
+                         "encoding": "Encoding"},
+    "toolbox.notes_write":{"name": "Note", "content": "Text"},
     "toolbox.web_extract": {"url": "Address", "char_limit": "Character limit"},
     "toolbox.shell_run": {"command": "PowerShell command", "cwd": "Folder"},
     "toolbox.shell_stop": {"run_id": "Command number"},
