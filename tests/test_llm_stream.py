@@ -80,6 +80,42 @@ check("model substitution and a cut-off by the limit -> notice (substitution onc
 out = run(lambda r: httpx.Response(200, content=sse({"model": "m", "choices": [{"delta": {"content": "a"}, "finish_reason": "stop"}]})))
 check("the same model and stop -> no notice", out == [("content", "a")])
 
+# A silent server (a real socket: MockTransport has no read timeout): LM Studio sends nothing while the model writes
+# a tool call. Silence past STREAM_READ_TIMEOUT is not "Cannot reach", and Stop must not wait for the timeout.
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Silent(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        self.wfile.write(sse(d(content="a"), done=False)); self.wfile.flush()
+        time.sleep(5)
+    def log_message(self, *a): pass
+srv = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+silent_url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+saved_timeout = llm.STREAM_READ_TIMEOUT
+llm.STREAM_READ_TIMEOUT = 0.5
+got, err = [], ""
+try:
+    for ev in llm.stream_chat(silent_url, "", "m", [], 0.5, 10): got.append(ev)
+except llm.LLMError as e: err = str(e)
+check("silence past the read timeout -> 'No data', not 'Cannot reach'",
+      got == [("content", "a")] and err.startswith("No data from") and "Cannot reach" not in err)
+llm.STREAM_READ_TIMEOUT = 30
+cancel, got, err = threading.Event(), [], ""
+threading.Timer(0.5, cancel.set).start()
+t0 = time.monotonic()
+try:
+    for ev in llm.stream_chat(silent_url, "", "m", [], 0.5, 10, cancel): got.append(ev)
+except llm.LLMError as e: err = str(e)
+took = time.monotonic() - t0
+check(f"Stop while the server is silent ends the stream at once, without an error ({took:.1f} s)",
+      got == [("content", "a")] and not err and took < 3)
+llm.STREAM_READ_TIMEOUT = saved_timeout
+srv.shutdown()
+check("the default silence limit is 20 min", llm.STREAM_READ_TIMEOUT == 1200.0)
+
 # context_builder
 prof = {"system_prompt": " You are an assistant ", "memory": "Likes tea"}
 hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1", "reasoning": "secret"},

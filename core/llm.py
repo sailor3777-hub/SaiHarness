@@ -10,6 +10,9 @@ from core.anthropic_api import PROVIDER_BLOCKS, is_anthropic
 
 
 LENGTH_NOTICE = "Max tokens limit reached, the reply was cut off"
+# How long a stream may stay silent. LM Studio does not stream a tool call: the server sends nothing while the model
+# writes it, and a slow model writing fs_write with a whole program (glm-4.6v-flash, ≈10 tok/s) took over 5 min.
+STREAM_READ_TIMEOUT = 1200.0
 
 
 class LLMError(Exception):
@@ -146,14 +149,17 @@ def stream_chat(
         body["tools"] = tools
         body["tool_choice"] = "auto"
     # the first token may wait for the model to load or for a long prompt to be processed
-    timeout = httpx.Timeout(10.0, read=300.0)
+    timeout = httpx.Timeout(10.0, read=STREAM_READ_TIMEOUT)
     checked_model = False
     calls: dict[int, dict] = {}
+    finished = threading.Event()
     try:
         with httpx.stream(
             "POST", f"{base_url}/chat/completions", json=body,
             headers=_headers(api_key), timeout=timeout, trust_env=False,
         ) as r:
+            if cancel is not None:
+                _close_on_cancel(r, cancel, finished)
             if r.status_code >= 400:
                 r.read()
                 raise LLMError(_error_text(r))
@@ -197,10 +203,35 @@ def stream_chat(
                         _accumulate_tool_call(calls, tc)
         if calls:
             yield "tool_calls", [calls[i] for i in sorted(calls)]
+    except httpx.ReadTimeout:
+        if cancel is not None and cancel.is_set():
+            return
+        raise LLMError(read_timeout_text(base_url)) from None
     except (httpx.ConnectError, httpx.TimeoutException):
         raise LLMError(f"Cannot reach {base_url}") from None
     except httpx.HTTPError as e:
+        if cancel is not None and cancel.is_set():
+            return  # Stop closed the connection under the read
         raise LLMError(f"Request error: {e}") from None
+    finally:
+        finished.set()
+
+
+def read_timeout_text(base_url: str) -> str:
+    return (f"No data from {base_url} for {STREAM_READ_TIMEOUT / 60:g} min: the model may still be writing "
+            "a long tool call (LM Studio does not stream those), or it got stuck. The server itself is reachable.")
+
+
+def _close_on_cancel(response: httpx.Response, cancel: threading.Event, finished: threading.Event):
+    """Stop must work while the server is silent: a read blocks until the next chunk (up to STREAM_READ_TIMEOUT),
+    so a watcher closes the connection when ``cancel`` is set; the read then fails and stream_chat just returns."""
+    def watch():
+        while not finished.is_set():
+            if cancel.wait(0.2):
+                if not finished.is_set():
+                    response.close()
+                return
+    threading.Thread(target=watch, daemon=True, name="llm-cancel").start()
 
 
 def _headers(api_key: str) -> dict:
