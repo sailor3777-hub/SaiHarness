@@ -30,6 +30,7 @@ def _fmt(n: int) -> str:
 LIMIT_TTL = 20.0  # how often to re-check with the server how much context the loaded model has
 LOCK_NOTE = "The model is locked to this chat: it is not changed after the first message."
 SPLITTER_KEY = "splitter_sizes"  # app_settings: panel widths [chats, dialog, context] as JSON
+LAST_PROFILE_KEY = "last_profile"  # app_settings: the profile the user chose last, for new chats after a restart
 DEFAULT_SIZES = [240, 760, 400]
 PANEL_MIN_WIDTH = 120
 
@@ -107,6 +108,8 @@ class MainWindow(QMainWindow):
         self.telegram = TelegramBridge(self)
         QTimer.singleShot(0, self.context.telegram_panel.autostart_if_set)
 
+        # without this a new chat after a restart got the first profile by name, not the one used last
+        self.selector.select(db.get_setting(LAST_PROFILE_KEY))  # a deleted profile is ignored by select()
         self._free_choice = self.selector.profile.currentText() or None
         self.chat_list.reload()
         first = self.chat_list.list.item(0)
@@ -277,6 +280,7 @@ class MainWindow(QMainWindow):
 
     def _remember_choice(self, name: str):
         self._free_choice = name
+        db.set_setting(LAST_PROFILE_KEY, name)
         self._refresh_context_info()
 
     def _current_profile(self):
