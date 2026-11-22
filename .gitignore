@@ -8,6 +8,9 @@ venv/
 data/
 data_backup/
 
+# Offline installation packages (scripts/make_offline.ps1)
+offline/
+
 # Manual test sandbox (scripts/make_test_sandbox.ps1)
 test_sandbox/
 

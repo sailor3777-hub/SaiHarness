@@ -35,6 +35,21 @@ Or run directly:
 .venv\Scripts\python app.py
 ```
 
+## Offline installation (isolated network)
+
+On a computer with internet, build the `offline` folder (about 350 MB: wheels of all dependencies for
+Python 3.11–3.14 and the signed Python 3.14 installer):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_offline.ps1
+```
+
+Copy the whole SaiHarness folder (with `offline\`) to the isolated Windows 11 / Windows Server 2025 computer
+and start `Run.cmd`: Python is installed from `offline\python` if needed and the packages come from
+`offline\wheels`, nothing is downloaded. Rebuild the folder after every change of `requirements.txt`.
+Keep the SaiHarness folder path short (at most 78 characters, e.g. `C:\SaiHarness`) unless Windows long
+paths are enabled: PySide6 has very deep file paths.
+
 ## Tests
 
 There is no pytest. Each `tests/test_*.py` is a standalone script that prints `OK`/`FAIL` lines.

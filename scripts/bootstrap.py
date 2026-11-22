@@ -3,6 +3,7 @@
 It runs on plain standard Python (3.11+), so any interpreter can start it before .venv exists.
 Every run: whether .venv exists (if not, it is created), whether the installed versions match requirements.txt
 (if not, pip install -r is run), and then app.py is started. The fast path without installing takes a fraction of a second.
+With an offline\\wheels folder (scripts\\make_offline.ps1) the packages come from it, without internet access.
 
     python scripts\\bootstrap.py              check, install what is missing, start the app
     python scripts\\bootstrap.py --no-launch  only the environment (for the first installation)
@@ -19,6 +20,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MIN_PYTHON = (3, 11)
+OFFLINE_WHEELS = Path("offline") / "wheels"
+# the longest file path PySide6 6.12 creates under the project folder (".venv\Lib\site-packages\PySide6\qml\...",
+# 175 characters) plus a margin; without Windows long path support the whole path must stay under MAX_PATH
+DEEPEST_VENV_PATH = 180
+MAX_PATH = 260
 REQ_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:==\s*([^\s;#]+))?")
 
 
@@ -79,6 +85,29 @@ def check_python() -> str:
     return ""
 
 
+def long_paths_enabled() -> bool:
+    """Windows long path support (LongPathsEnabled); other systems have no such limit."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def path_too_long(root: Path, long_paths=long_paths_enabled) -> str:
+    """The reason if PySide6 cannot be unpacked under this folder, else an empty string."""
+    length = len(str(root.resolve()))
+    if length + 1 + DEEPEST_VENV_PATH < MAX_PATH or long_paths():
+        return ""
+    return (f"the folder path is too long ({length} characters) for the files of PySide6 and Windows long path "
+            f"support is off. Move the SaiHarness folder to a shorter path (at most {MAX_PATH - 2 - DEEPEST_VENV_PATH} "
+            "characters, for example C:\\SaiHarness), or let an administrator enable long paths "
+            "(LongPathsEnabled = 1 in HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem)")
+
+
 def ensure_venv(venv_dir: Path, log=print) -> Path:
     py = venv_python(venv_dir)
     if py.exists():
@@ -88,10 +117,30 @@ def ensure_venv(venv_dir: Path, log=print) -> Path:
     return py
 
 
-def install(python: Path, requirements_file: Path, log=print) -> bool:
-    log("Installing dependencies (the first time takes a few minutes: PySide6 is about 200 MB) …")
+def wheels_dir(root: Path) -> Path | None:
+    """offline/wheels (made by scripts/make_offline.ps1) if it holds wheels, else None."""
+    folder = root / OFFLINE_WHEELS
+    return folder if folder.is_dir() and any(folder.glob("*.whl")) else None
+
+
+def pip_command(python: Path, requirements_file: Path, wheels: Path | None) -> list[str]:
     cmd = [str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements_file)]
-    return subprocess.run(cmd).returncode == 0
+    if wheels is not None:
+        cmd += ["--no-index", "--find-links", str(wheels)]  # never goes to the internet
+    return cmd
+
+
+def install(python: Path, requirements_file: Path, log=print) -> bool:
+    """From offline/wheels when the folder exists (an isolated network), else from the internet; if the local wheels
+    do not fit (for example a Python version they were not made for), the internet is tried as well."""
+    wheels = wheels_dir(requirements_file.parent)
+    if wheels is not None:
+        log(f"Installing dependencies from {wheels} (no internet needed) …")
+        if subprocess.run(pip_command(python, requirements_file, wheels)).returncode == 0:
+            return True
+        log("The local packages do not fit this Python or are incomplete; trying the internet …")
+    log("Installing dependencies (the first time takes a few minutes: PySide6 is about 200 MB) …")
+    return subprocess.run(pip_command(python, requirements_file, None)).returncode == 0
 
 
 def prepare(root: Path = ROOT, venv_dir: Path | None = None, check_only: bool = False, log=print,
@@ -119,8 +168,14 @@ def prepare(root: Path = ROOT, venv_dir: Path | None = None, check_only: bool = 
     log("Missing: " + "; ".join(todo))
     if check_only:
         return 1
+    too_long = path_too_long(root)
+    if too_long:
+        log(f"Cannot install the dependencies: {too_long}.")
+        return 1
     if not installer(py, requirements_file, log):
-        log("Installing the dependencies failed. Check the internet connection and run it again.")
+        hint = ("The offline\\wheels folder does not cover this Python: rebuild it with scripts\\make_offline.ps1 "
+                "on a computer with internet" if wheels_dir(root) else "Check the internet connection")
+        log(f"Installing the dependencies failed. {hint} and run it again.")
         return 1
     todo = missing(reqs, installed_versions(py, [n for n, _ in reqs]))
     if todo:

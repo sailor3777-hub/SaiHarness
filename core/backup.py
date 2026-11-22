@@ -49,6 +49,8 @@ DEPLOY_README = """SaiHarness deploy package
 
 1. Put this folder where the program should live.
 2. Run Run.cmd. It finds or installs Python, creates .venv, installs the packages and starts the program.
+   With an offline\\ folder inside (scripts\\make_offline.ps1) nothing is downloaded: Python and the
+   packages come from it. Keep the folder path short (C:\\SaiHarness): PySide6 has very deep file paths.
 3. On the first start the settings, chats, connections and keys from the package are restored automatically.
 
 The file data_backup\\pending_restore.zip holds all of that UNENCRYPTED (API keys, the Telegram token,

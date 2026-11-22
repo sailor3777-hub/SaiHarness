@@ -53,6 +53,54 @@ check("a package is missing: the installation is called", bs.prepare(root, log=l
 check("the installation reported success but the package is missing: an honest error", any("Still missing" in m for m in logs), logs)
 logs.clear()
 check("the installation failed: code 1 and a hint about the internet", bs.prepare(root, log=log, installer=lambda *a: False) == 1 and any("internet" in m for m in logs), logs)
+
+# ---- offline packages (offline\wheels from scripts\make_offline.ps1) ----
+check("no offline folder: wheels_dir is None", bs.wheels_dir(root) is None)
+(root / "offline" / "wheels").mkdir(parents=True)
+check("an empty wheels folder does not count", bs.wheels_dir(root) is None)
+(root / "offline" / "wheels" / "x-1.0-py3-none-any.whl").write_bytes(b"")
+check("a wheels folder with wheels is found", bs.wheels_dir(root) == root / "offline" / "wheels")
+cmd = bs.pip_command(pathlib.Path("py.exe"), root / "requirements.txt", bs.wheels_dir(root))
+check("offline: pip gets --no-index and --find-links to the folder",
+      "--no-index" in cmd and cmd[cmd.index("--find-links") + 1] == str(root / "offline" / "wheels"), cmd)
+check("online: no --no-index", "--no-index" not in bs.pip_command(pathlib.Path("py.exe"), root / "requirements.txt", None))
+runs = []
+class R:
+    def __init__(self, code): self.returncode = code
+real_run = bs.subprocess.run
+try:
+    bs.subprocess.run = lambda cmd, *a, **k: (runs.append(cmd), R(0))[1]
+    check("install: the local folder is used first and is enough", bs.install(pathlib.Path("py.exe"), root / "requirements.txt", log) and len(runs) == 1 and "--no-index" in runs[0])
+    runs.clear(); results = iter([1, 0])
+    bs.subprocess.run = lambda cmd, *a, **k: (runs.append(cmd), R(next(results)))[1]
+    check("install: when the local packages do not fit, the internet is tried",
+          bs.install(pathlib.Path("py.exe"), root / "requirements.txt", log) and len(runs) == 2 and "--no-index" not in runs[1])
+finally:
+    bs.subprocess.run = real_run
+logs.clear()
+(root / "requirements.txt").write_text("no-such-package-xyz==1.0\n", encoding="utf-8")
+check("a failed install with an offline folder: the hint names make_offline.ps1",
+      bs.prepare(root, log=log, installer=lambda *a: False) == 1 and any("make_offline.ps1" in m for m in logs), logs)
+
+# ---- the path length limit (PySide6 has 175-character paths inside .venv) ----
+short, deep = pathlib.Path("C:/SaiHarness"), pathlib.Path("C:/" + "x" * 90)
+check("a short folder is fine", bs.path_too_long(short, long_paths=lambda: False) == "")
+check("a deep folder without long paths: a reason with the limit and the fix",
+      "too long" in bs.path_too_long(deep, long_paths=lambda: False) and "C:\\SaiHarness" in bs.path_too_long(deep, long_paths=lambda: False)
+      and "LongPathsEnabled" in bs.path_too_long(deep, long_paths=lambda: False))
+check("a deep folder with long paths on is fine", bs.path_too_long(deep, long_paths=lambda: True) == "")
+check("78 characters is the largest folder that fits", bs.path_too_long(pathlib.Path("C:/" + "x" * 75), lambda: False) == ""
+      and bs.path_too_long(pathlib.Path("C:/" + "x" * 76), lambda: False) != "")
+check("long_paths_enabled answers without errors", isinstance(bs.long_paths_enabled(), bool))
+real_ptl = bs.path_too_long
+try:
+    bs.path_too_long = lambda r: "the folder path is too long"
+    logs.clear(); calls.clear()
+    check("prepare stops before installing into a too deep folder",
+          bs.prepare(root, log=log, installer=lambda *a: calls.append(a) or True) == 1 and calls == [] and any("too long" in m for m in logs), logs)
+finally:
+    bs.path_too_long = real_ptl
+
 (root / "requirements.txt").unlink()
 check("no requirements.txt: code 1", bs.prepare(root, log=log) == 1)
 
@@ -67,10 +115,16 @@ check("Run.cmd starts bootstrap, takes .venv, then py and python, can install Py
       b"scripts\\bootstrap.py" in run and b".venv\\Scripts\\python.exe" in run and b":find py -3" in run
       and b'-File "%~dp0scripts\\get_python.ps1"' in run and b"Programs\\Python\\Python314\\python.exe" in run)
 getpy = (ROOT / "scripts" / "get_python.ps1").read_bytes()
-check("get_python.ps1: ASCII, winget first, else the python.org installer checked by its signature",
+check("get_python.ps1: ASCII, offline installer first, then winget, else the python.org installer checked by its signature",
       getpy.decode("ascii", errors="replace") == getpy.decode("latin-1") and b"winget install" in getpy
       and b"https://www.python.org/ftp/python/" in getpy and b"Get-AuthenticodeSignature" in getpy
-      and b"O=Python Software Foundation" in getpy)
+      and b"O=Python Software Foundation" in getpy
+      and getpy.index(b"offline\\python") < getpy.index(b"winget install") < getpy.index(b"https://www.python.org/ftp/python/"))
+mkoff = (ROOT / "scripts" / "make_offline.ps1").read_bytes()
+check("make_offline.ps1: ASCII, wheels for 3.11-3.14 on win_amd64, the Python installer checked by its signature",
+      mkoff.decode("ascii", errors="replace") == mkoff.decode("latin-1") and b"pip download" in mkoff
+      and b"--only-binary=:all:" in mkoff and b"win_amd64" in mkoff and b"'3.11'" in mkoff and b"'3.14'" in mkoff
+      and b"offline\\wheels" in mkoff and b"O=Python Software Foundation" in mkoff)
 check("Install.cmd calls Run.cmd with --no-launch by full path (cmd may not search the current folder)", b'call "%~dp0Run.cmd" --no-launch' in inst)
 help_text = subprocess.run([sys.executable, str(ROOT / "scripts" / "bootstrap.py"), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
 check("bootstrap.py --help works", "--check" in help_text and "--no-launch" in help_text, help_text)

@@ -25,9 +25,9 @@ exit /b 0
 
 :nopython
 echo Python 3.11 or newer was not found.
-choice /c YN /m "Install Python 3.14 now (winget, or python.org when winget is missing)"
+choice /c YN /m "Install Python 3.14 now (from offline\python, else winget or python.org)"
 if errorlevel 2 exit /b 1
-rem scripts\get_python.ps1: winget install, or the signed installer from python.org
+rem scripts\get_python.ps1: the installer in offline\python, else winget, else the signed installer from python.org
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\get_python.ps1"
 rem a fresh install is not on PATH in this window yet: look in the standard per-user folder
 call :find "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
