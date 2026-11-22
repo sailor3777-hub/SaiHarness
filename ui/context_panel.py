@@ -4,10 +4,10 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTabWidget, QLabel, QPlainTextEdit,
     QFormLayout, QDoubleSpinBox, QSpinBox, QLineEdit, QComboBox, QPushButton,
-    QHBoxLayout, QMessageBox, QScrollArea, QFrame,
+    QHBoxLayout, QGridLayout, QMessageBox, QScrollArea, QFrame, QFileDialog,
 )
 
-from core import db
+from core import db, profile_io
 from core.agent import identity
 from core.agent.manager import AgentManager
 from core.mcp_manager import McpManager
@@ -23,6 +23,17 @@ from worker import ModelListRequest
 
 SUMMARY_SYSTEM_MAX = 80
 MAX_STEPS_LIMIT = 100
+PROFILE_DIR_SETTING = "profile_io_dir"  # app_settings: the folder of the last profile export/import
+PROFILE_FILTER = f"SaiHarness profile (*{profile_io.SUFFIX});;JSON (*.json);;All files (*)"
+
+
+def _profile_dir() -> str:
+    folder = db.get_setting(PROFILE_DIR_SETTING)
+    return folder if folder and Path(folder).is_dir() else str(Path.home())
+
+
+def _remember_profile_dir(path) -> None:
+    db.set_setting(PROFILE_DIR_SETTING, str(Path(path).parent))
 
 
 class ModelBuilder(QWidget):
@@ -78,6 +89,9 @@ class ModelBuilder(QWidget):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.save_btn = QPushButton("Save")
+        self.import_btn = QPushButton("Import Model")
+        self.import_btn.setToolTip("Fill the form from a profile file made by \"Export Model\" on the Model tab. "
+                                   "Nothing is saved until you press Save.")
 
         model_row = QHBoxLayout()
         model_row.addWidget(self.base_model, 1)
@@ -95,9 +109,14 @@ class ModelBuilder(QWidget):
         form.addRow("Memory", self.memory)
         form.addRow("Memory rules", self.memory_rules)
         form.addRow("As an agent", self.agent_description)
-        form.addRow(self.status, self.save_btn)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.import_btn)
+        bottom.addWidget(self.save_btn)
+        form.addRow(bottom)
 
         self.save_btn.clicked.connect(self._save)
+        self.import_btn.clicked.connect(self._import)
         self.refresh_btn.clicked.connect(self.refresh_models)
         self.connection.currentIndexChanged.connect(lambda _i: self.refresh_models())
         self.reload_connections()
@@ -182,6 +201,37 @@ class ModelBuilder(QWidget):
         self.status.setText(f"Saved: {name}")
         self.saved.emit(name)
 
+    # --- import ---
+
+    def _ask_import_path(self) -> str:
+        path, _f = QFileDialog.getOpenFileName(self, "Import Model", _profile_dir(), PROFILE_FILTER)
+        return path
+
+    def _import(self):
+        path = self._ask_import_path()
+        if not path:
+            return
+        try:
+            p = profile_io.import_file(path)
+        except profile_io.ProfileFileError as e:
+            self.status.setText(f"Import failed: {e}")
+            return
+        _remember_profile_dir(path)
+        self.load(p)
+        notes = []
+        if p["connection"] and self.connection.findText(p["connection"]) < 0:
+            info = p["connection_info"]
+            where = f" ({info.get('kind') or '?'}, {info['url']})" if info.get("url") else ""
+            notes.append(f"connection \"{p['connection']}\"{where} not found, choose another one or create it")
+        elif not p["connection"]:
+            notes.append("choose a connection")
+        if db.get_profile(p["name"]) is not None:
+            notes.append(f"a profile \"{p['name']}\" already exists: Save will overwrite it, change the name to keep both")
+        text = f"Imported: {p['name']}. Check the fields and press Save."
+        if notes:
+            text += "\n" + "\n".join(f"• {n[0].upper()}{n[1:]}." for n in notes)
+        self.status.setText(text)
+
 
 class ModelSelector(QWidget):
     """Choosing a ready model profile."""
@@ -200,15 +250,23 @@ class ModelSelector(QWidget):
         self.summary.setWordWrap(True)
         self.edit_btn = QPushButton("Edit")
         self.delete_btn = QPushButton("Delete")
+        self.export_btn = QPushButton("Export Model")
+        self.export_btn.setToolTip("Save this profile with all Model Builder settings to a file. "
+                                   "The connection is stored by name and address, without the API key.")
+        self.io_status = QLabel("")
+        self.io_status.setWordWrap(True)
         self.edit_btn.clicked.connect(self._edit)
         self.delete_btn.clicked.connect(self._delete)
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.edit_btn)
-        buttons.addWidget(self.delete_btn)
+        self.export_btn.clicked.connect(self._export)
+        buttons = QGridLayout()
+        buttons.addWidget(self.edit_btn, 0, 0)
+        buttons.addWidget(self.delete_btn, 0, 1)
+        buttons.addWidget(self.export_btn, 1, 0)
         layout.addRow("Model", self.profile)
         layout.addRow(self.lock_note)
         layout.addRow(self.summary)
         layout.addRow(buttons)
+        layout.addRow(self.io_status)
         self.profile.currentIndexChanged.connect(self._show_summary)
         self.profile.activated.connect(lambda _i: self.user_changed.emit(self.profile.currentText()))
         self.reload()
@@ -239,6 +297,27 @@ class ModelSelector(QWidget):
             db.delete_profile(p["name"])
             self.reload()
 
+    def _ask_export_path(self, default_name: str) -> str:
+        path, _f = QFileDialog.getSaveFileName(self, "Export Model", str(Path(_profile_dir()) / default_name),
+                                               PROFILE_FILTER)
+        return path
+
+    def _export(self):
+        p = self.current_profile()
+        if p is None:
+            return
+        path = self._ask_export_path(profile_io.file_name(p["name"]))
+        if not path:
+            return
+        conn = db.get_connection(p["connection"]) if p["connection"] else None
+        try:
+            written = profile_io.export_file(path, p, conn)
+        except OSError as e:
+            self.io_status.setText(f"Export failed: {e.strerror or e}")
+            return
+        _remember_profile_dir(written)
+        self.io_status.setText(f"Exported \"{p['name']}\" to {written}")
+
     def reload(self, select: str | None = None):
         self._profiles = {r["name"]: r for r in db.list_profiles()}
         self._connection_names = {r["name"] for r in db.list_connections()}
@@ -261,6 +340,8 @@ class ModelSelector(QWidget):
         p = self.current_profile()
         self.edit_btn.setEnabled(p is not None)
         self.delete_btn.setEnabled(p is not None)
+        self.export_btn.setEnabled(p is not None)
+        self.io_status.setText("")  # an export note belongs to the profile it was made for
         if p is None:
             self.summary.setText("No profiles. Create them on the Model Builder tab.")
             return
