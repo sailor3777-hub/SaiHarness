@@ -57,12 +57,57 @@ def default_config(db_path: Path) -> dict:
     }
 
 
+BUILTIN_SCRIPT = "tools_server.py"
+
+
+def _same_path(a, b) -> bool:
+    try:
+        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+    except (OSError, ValueError):
+        return False
+
+
+def repair_builtin(config: dict, db_path: Path) -> bool:
+    """Points the built-in toolbox server (the entry whose args run a tools_server.py) at this installation.
+
+    mcp.json keeps absolute paths: the interpreter, the script, the data folder. After a restore on another computer,
+    a moved project folder or a re-created .venv they lead nowhere (the server fails with FileNotFoundError), and an
+    unpacked second copy would run the first copy's server on the first copy's database. The entry is repaired when
+    the interpreter is missing, the script is not this project's, or SAI_DB is not this database; its other keys
+    (disabled, extra env variables) are kept. Returns True if something changed."""
+    changed = False
+    default = default_config(db_path)["mcpServers"]["toolbox"]
+    for spec in ((config or {}).get("mcpServers") or {}).values():
+        if not isinstance(spec, dict):
+            continue
+        args = [str(a) for a in spec.get("args") or []]
+        script = next((a for a in args if Path(a).name == BUILTIN_SCRIPT), None)
+        if script is None:
+            continue
+        env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+        command = str(spec.get("command") or "")
+        broken = (not command or not Path(command).exists() or not _same_path(script, default["args"][0])
+                  or not _same_path(env.get("SAI_DB", ""), db_path))
+        if not broken:
+            continue
+        if not command or not Path(command).exists():
+            spec["command"] = default["command"]
+        spec["args"] = [default["args"][0] if a == script else a for a in args]
+        spec["env"] = {**env, **default["env"]}
+        changed = True
+    return changed
+
+
 def load_config(path: Path, db_path: Path) -> dict:
-    """Reads the config; if there is no file, creates it with the default server."""
+    """Reads the config; if there is no file, creates it with the default server. A built-in server entry that points
+    at another installation is repaired and saved (repair_builtin)."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(default_config(db_path), ensure_ascii=False, indent=2), encoding="utf-8")
-    return json.loads(path.read_text(encoding="utf-8"))
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if repair_builtin(config, db_path):
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    return config
 
 
 def _server_env(extra: dict | None) -> dict[str, str]:

@@ -30,7 +30,12 @@ with db.connect() as con:
 db.set_setting("telegram_autostart", "1"); db.set_setting("telegram_token", "123:TOKEN")
 db.add_root(str(tmp / "no-such-folder"))
 (data / "notes").mkdir(); (data / "notes" / "n.md").write_text("note", "utf-8")
-(data / "mcp.json").write_text("{}", "utf-8")
+OLD = r"C:\OtherPC\SaiHarness"  # the paths another computer wrote into mcp.json
+(data / "mcp.json").write_text(json.dumps({"mcpServers": {
+    "toolbox": {"command": OLD + r"\.venv\Scripts\pythonw.exe", "args": [OLD + r"\tools_server.py"],
+                "env": {"SAI_DB": OLD + r"\data\saiharness.db", "SAI_NOTES_DIR": OLD + r"\data\notes",
+                        "SAI_SHELL_DIR": OLD + r"\data\shell", "SAI_SHELL_WAIT": "30"}, "disabled": False},
+    "other": {"command": r"C:\tools\srv.exe", "args": ["--x"]}}}), "utf-8")
 (data / "agent").mkdir(); (data / "agent" / "ca_key.pem").write_text("KEY", "utf-8")
 (data / "logs").mkdir(); (data / "logs" / "l.txt").write_text("log", "utf-8")
 (data / "crash.log").write_text("crash", "utf-8")
@@ -105,6 +110,24 @@ check("Telegram autostart is switched off, the token stays",
       and con.execute("SELECT value FROM app_settings WHERE key='telegram_token'").fetchone()[0] == "123:TOKEN")
 con.close()
 check("the message tells about Telegram and the missing folder", "Telegram" in res["message"] and "no-such-folder" in res["message"], res["message"])
+
+# mcp.json from the other computer: the built-in server is pointed at this installation
+from core.mcp_manager import load_config, default_config
+cfg = load_config(data2 / "mcp.json", data2 / "saiharness.db")
+tb, want = cfg["mcpServers"]["toolbox"], default_config(data2 / "saiharness.db")["mcpServers"]["toolbox"]
+check("the toolbox gets this interpreter and this tools_server.py", tb["command"] == sys.executable and tb["args"] == want["args"], tb)
+check("the toolbox env points at this data folder, extra variables stay",
+      all(tb["env"][k] == v for k, v in want["env"].items()) and tb["env"]["SAI_SHELL_WAIT"] == "30" and tb["disabled"] is False, tb)
+check("another server is left alone", cfg["mcpServers"]["other"] == {"command": r"C:\tools\srv.exe", "args": ["--x"]})
+check("the repair is saved to the file", json.loads((data2 / "mcp.json").read_text("utf-8")) == cfg)
+before_text = (data2 / "mcp.json").read_text("utf-8")
+load_config(data2 / "mcp.json", data2 / "saiharness.db")
+check("a correct config is not rewritten", (data2 / "mcp.json").read_text("utf-8") == before_text)
+# a second copy on the same computer: the interpreter exists, but SAI_DB is the other copy's database
+cfg2 = json.loads(before_text); cfg2["mcpServers"]["toolbox"]["env"]["SAI_DB"] = str(tmp / "first" / "saiharness.db")
+from core.mcp_manager import repair_builtin
+check("another copy's database is noticed and fixed", repair_builtin(cfg2, data2 / "saiharness.db")
+      and cfg2["mcpServers"]["toolbox"]["env"]["SAI_DB"] == want["env"]["SAI_DB"])
 
 # a broken staged archive: the data stays, the archive is moved away
 pending.write_text("broken")
