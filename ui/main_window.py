@@ -1,9 +1,10 @@
 import json
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import QMainWindow, QSplitter
 
 from core import db, imagegen, images, llm, memory, subagent, vision
@@ -104,6 +105,9 @@ class MainWindow(QMainWindow):
         self.chat_view.request_view_requested.connect(self.show_request)
         self.selector.user_changed.connect(self._remember_choice)
         self.selector.profiles_changed.connect(self._refresh_lock)
+
+        self.context.backup_menu.restart_requested.connect(self.restart)
+        self.context.backup_menu.status.connect(self.chat_view.status.setText)
 
         self.telegram = TelegramBridge(self)
         QTimer.singleShot(0, self.context.telegram_panel.autostart_if_set)
@@ -594,6 +598,18 @@ class MainWindow(QMainWindow):
         elif s.get("notice") and s["chat_id"] == self.chat_id:
             self.chat_view.set_status(s["notice"])
         self.chat_list.reload()
+
+    def restart(self):
+        """Start a new copy of the program and close this one (a staged import is applied by the new copy's start,
+        which waits until this process lets go of the data folder)."""
+        app_py = Path(__file__).resolve().parents[1] / "app.py"
+        if not self.start_detached(sys.executable, [str(app_py)], str(app_py.parent)):
+            self.chat_view.status.setText("Could not start the program again: start it by hand to finish the import.")
+        self.close()
+
+    @staticmethod
+    def start_detached(program: str, args: list, cwd: str) -> bool:
+        return QProcess.startDetached(program, args, cwd)[0]
 
     def closeEvent(self, event):
         self._cancel_stream()

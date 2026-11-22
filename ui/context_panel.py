@@ -13,6 +13,7 @@ from core.agent.manager import AgentManager
 from core.mcp_manager import McpManager
 from core.memory import DEFAULT_RULES
 from ui.agent_panel import AgentPanel
+from ui.backup_menu import BackupMenu
 from ui.connection_panel import ConnectionPanel
 from ui.files_panel import FilesPanel
 from ui.memory_panel import MemoryPanel
@@ -442,12 +443,18 @@ class ContextPanel(QWidget):
 
         self.model_selector.edit_requested.connect(edit)
 
-        layout.addWidget(title)
+        self.backup_menu = BackupMenu()
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self.backup_menu)
+        layout.addLayout(header)
         layout.addWidget(tabs)
 
     def shutdown(self):
         """Wait for background requests before closing the window."""
         self.telegram_panel.service.stop()
+        self.backup_menu.wait_threads()
         self.builder.wait_threads()
         self.connections.wait_threads()
         self.files_panel.wait_threads()
