@@ -21,7 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import office, shell, textfile  # noqa: E402
+from core import office, office_pdf, office_pptx, shell, textfile  # noqa: E402
 from core.docs import is_document_name, read_document  # noqa: E402
 from core.files import IGNORE_DIRS, decode_for_edit, looks_binary_by_name, read_text_file  # noqa: E402
 from core.markers import ERROR_PREFIX, NOT_FOUND  # noqa: E402
@@ -681,6 +681,52 @@ def docx_write(path: str, markdown: str, overwrite: bool = False) -> str:
       "not overwritten unless overwrite=true is passed (then the old one is kept as .bak).", WRITE)
 def xlsx_write(path: str, sheets: dict[str, list[list[str | int | float | bool | None]]], overwrite: bool = False) -> str:
     text, reason = office.write_xlsx(sheets, _new_file_path(path), overwrite)
+    return text if text else ERROR_PREFIX + f"{reason}"
+
+
+def _image_file(src: str) -> tuple[Path | None, str]:
+    """A picture for pdf_write / pptx_write: from the allowed folders or data/images (generated and chat pictures)."""
+    from core.images import IMAGES_DIR
+    src = src.strip()
+    if not src:
+        return None, "the path is empty"
+    if re.match(r"^[a-z][a-z0-9+.-]+://", src, re.IGNORECASE) and not src.lower().startswith("file://"):
+        return None, "only local files are used, not internet addresses"
+    if src.lower().startswith("file://"):
+        src = src[7:].lstrip("/") if re.match(r"^file:///[a-zA-Z]:", src) else src[7:]
+    images_dir = IMAGES_DIR.resolve()
+    p = Path(src).expanduser()
+    for candidate in ((p,) if p.is_absolute() else (images_dir / p,)):
+        c = candidate.resolve()
+        if c.is_file() and (c == images_dir or images_dir in c.parents):
+            return c, ""
+    try:
+        found = _allowed(src)
+    except ValueError as e:
+        return None, str(e).split(". ")[0]
+    if not found.is_file():
+        return None, "not a file"
+    return found, ""
+
+
+@tool("Creates a PDF document (A4) from Markdown text: # headings, paragraphs, **bold**, *italic*, `code`, links, "
+      "lists (- and 1.), tables | a | b |, > quotes, code blocks, pictures ![caption](path) from the allowed folders "
+      "or data/images. The path is absolute (a relative one starts from the first allowed folder). An existing file "
+      "is not overwritten unless overwrite=true is passed (then the old one is kept as .bak).", WRITE)
+def pdf_write(path: str, markdown: str, overwrite: bool = False) -> str:
+    text, reason = office_pdf.write_pdf(markdown, _new_file_path(path), overwrite, _image_file)
+    return text if text else ERROR_PREFIX + f"{reason}"
+
+
+@tool("Creates a PowerPoint presentation (.pptx, 16:9) from Markdown: every # or ## heading starts a new slide and "
+      "is its title (--- starts a slide without a title); under it: short lists (- and 1., nested), ### subheadings, "
+      "paragraphs, a table | a | b |, a picture ![caption](path) from the allowed folders or data/images, code blocks. "
+      "A paragraph starting with \"Notes:\" and the text after it go to the speaker notes of that slide. A first # "
+      "slide with only a line or two of text becomes the title slide. Keep 3-6 points per slide; the font size is "
+      "chosen to fit. The path is absolute (a relative one starts from the first allowed folder). An existing file is "
+      "not overwritten unless overwrite=true is passed (then the old one is kept as .bak).", WRITE)
+def pptx_write(path: str, markdown: str, overwrite: bool = False) -> str:
+    text, reason = office_pptx.write_pptx(markdown, _new_file_path(path), overwrite, _image_file)
     return text if text else ERROR_PREFIX + f"{reason}"
 
 

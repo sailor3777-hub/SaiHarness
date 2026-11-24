@@ -133,6 +133,7 @@ Preparation: the roots `Alpha` and `Beta` are added (step F1; checkboxes on the 
   - Break the JSON (delete a bracket) → at the bottom `Could not connect the servers: …`. Fix it and restart: it works.
   - Add a server with a nonexistent command → `✗ name — error`, with the reason under it; `toolbox` keeps working.
 - [ ] **G18a A path without the folder.** "Read the file requirements.txt" (it lies in a subfolder of one of the folders, not in the root). The result is `◂ ERROR: Path not found: requirements.txt …` with the hint `Did you mean: …\KeyboardEscape\requirements.txt`. This is not "outside the allowed folders". On the second try the model should use the full path.
+- [ ] **G18b PDF and PowerPoint.** Enable `pdf_write` and `pptx_write` (group "Office documents"). "Make a PDF report Alpha\report.pdf about the files in Alpha: a heading, a short list and a table" → a confirmation window, then `Done: created the PDF …`; the file opens, Cyrillic and the table look right. "Make a 4-slide presentation Alpha\deck.pptx about the same, with speaker notes" → `Done: created the presentation … (slides: 4)`; in PowerPoint the slides are 16:9, the text does not run off the slides, the notes are under the slides. Ask for the same file again: `ERROR: the file already exists…` until the model passes overwrite=true (then a `.bak` appears).
 - [ ] **G19 Closing.** Close the window during generation: it closes without hanging. `data\crash.log` has `=== exit … pid=N` for this run (the same `pid` as its `=== start`). No extra processes are left:
 
 ```powershell

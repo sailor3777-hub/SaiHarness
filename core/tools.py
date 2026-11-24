@@ -18,7 +18,7 @@ from core.mcp_manager import ToolInfo
 MAX_RESULT_CHARS = 12_000
 REPEAT_ERROR_BLOCK = 3   # after this many identical errors in a row the tool is no longer called in this reply
 REPEAT_ERROR_KEY = 160   # "the same" error is recognized by the start of its text
-TOOL_TIMEOUTS = {"toolbox.vision_describe": 660.0, "toolbox.shell_run": 90.0, "toolbox.image_generate": 960.0}  # longer than the general call limit: the vision model and ComfyUI take minutes, shell_run waits up to shell.WAIT (45 s) before leaving the command in the background, plus a margin
+TOOL_TIMEOUTS = {"toolbox.vision_describe": 660.0, "toolbox.shell_run": 90.0, "toolbox.image_generate": 960.0, "toolbox.pdf_write": 120.0}  # longer than the general call limit: the vision model and ComfyUI take minutes, shell_run waits up to shell.WAIT (45 s) before leaving the command in the background, plus a margin
 CATALOG_MAX_LISTED = 40   # with more tools the catalog is not listed, search only
 DESCRIPTION_MAX = 110     # description length in a catalog line
 FIND_LIMIT = 6
@@ -68,7 +68,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "Memory": ("memory_search", "memory_topics", "memory_read", "memory_save", "memory_delete"),
     "Web": ("web_search", "web_search_internet", "web_extract"),
     "Shell": ("shell_run", "shell_output", "shell_stop"),
-    "Office documents": ("docx_write", "xlsx_write"),
+    "Office documents": ("docx_write", "xlsx_write", "pdf_write", "pptx_write"),
     "Images": ("vision_describe", "image_generate"),
     "Weather": ("get_weather",),
     "Utilities": ("calc", "time_now", "notes_write"),
