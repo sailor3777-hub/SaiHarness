@@ -3,6 +3,7 @@
 #   offline\wheels  every package from requirements.txt with all dependencies, as wheels
 #                   for Python 3.11-3.14 (64-bit Windows); bootstrap.py installs from here
 #   offline\python  the official Python installer (signature checked); get_python.ps1 uses it
+#   offline\filters the browser's ad and tracker filter lists (EasyList, EasyPrivacy)
 # Run it on a computer WITH internet, after every change of requirements.txt, then copy
 # the whole SaiHarness folder (with offline\) to the isolated computer and start Run.cmd.
 # Keep this file ASCII-only.
@@ -32,6 +33,18 @@ foreach ($t in $Targets) {
     & $py @pyArgs -m pip download --disable-pip-version-check -q -r $req -d $wheels `
         --only-binary=:all: --platform win_amd64 --python-version $t --implementation cp
     if ($LASTEXITCODE -ne 0) { Write-Host "pip download failed for Python $t."; exit 1 }
+}
+
+# the browser's shield filter lists (core\browser\shields.py LISTS): an isolated computer cannot download them,
+# so the browser seeds data\browser\filters from here on its first start
+$filters = Join-Path $root 'offline\filters'
+New-Item -ItemType Directory -Force -Path $filters | Out-Null
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+foreach ($list in @('easylist', 'easyprivacy')) {
+    Write-Host "Downloading the $list filter list ..."
+    $target = Join-Path $filters "$list.txt"
+    Invoke-WebRequest -Uri "https://easylist.to/easylist/$list.txt" -OutFile "$target.part" -UseBasicParsing
+    Move-Item "$target.part" $target -Force
 }
 
 if (-not $NoPython) {

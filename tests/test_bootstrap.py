@@ -30,6 +30,34 @@ check("missing: no package and a different version, an unpinned version is accep
       len(got) == 2 and "c (not installed)" in got and "d (installed 3.1, required 3.0)" in got, got)
 check("everything in place: empty", bs.missing(reqs, {"a": "1.0", "b": "1", "c": "2.0", "d": "3.0"}) == [])
 
+# ---- packages PySide6 6.12 split out of Addons, left after going back to 6.11 ----
+pin611 = [("pyside6", "6.11.3")]
+check("split packages of another PySide6 are stale",
+      bs.stale_pyside(pin611, {"pyside6-webengine": "6.12.0.140", "pyside6-pdf": "6.12.0.140"}) == ["pyside6-webengine", "pyside6-pdf"])
+check("not installed or matching the pin: not stale",
+      bs.stale_pyside(pin611, {"pyside6-webengine": None}) == []
+      and bs.stale_pyside([("pyside6", "6.12.0")], {"pyside6-webengine": "6.12.0.140", "pyside6-pdf": "6.12.0"}) == [])
+check("PySide6 not pinned: nothing is stale", bs.stale_pyside([("httpx", "0.28.1")], {"pyside6-webengine": "6.12.0.140"}) == [])
+real_iv = bs.installed_versions
+state = {"pyside6": "6.11.3", "pyside6-webengine": "6.12.0.140", "pyside6-pdf": None}
+bs.installed_versions = lambda py, names: {n: state.get(n) for n in names}
+try:
+    sroot = tmp / "stale"; sroot.mkdir()
+    (sroot / "requirements.txt").write_text("PySide6==6.11.3\n", encoding="utf-8")
+    (sroot / ".venv" / "Scripts").mkdir(parents=True); bs.venv_python(sroot / ".venv").write_bytes(b"")
+    order, slogs = [], []
+    def fake_remove(py, names, log):
+        order.append(("remove", tuple(names))); state["pyside6-webengine"] = None; return True
+    code = bs.prepare(sroot, log=slogs.append, remover=fake_remove, installer=lambda *a: order.append(("install",)) or True)
+    check("a stale split package: removed with the PySide6 packages, then everything is installed again",
+          code == 0 and order == [("remove", ("pyside6-webengine",) + bs.PYSIDE_CORE), ("install",)]
+          and any("left from PySide6 6.12.0.140" in m for m in slogs), (code, order, slogs))
+    order.clear(); state["pyside6-webengine"] = "6.12.0.140"
+    check("removal failed: code 1, nothing installed",
+          bs.prepare(sroot, log=slogs.append, remover=lambda *a: False, installer=lambda *a: order.append(1) or True) == 1 and order == [])
+finally:
+    bs.installed_versions = real_iv
+
 # ---- the interpreter and versions in the environment ----
 check("the current Python is suitable", bs.check_python() == "", bs.check_python())
 v = bs.installed_versions(pathlib.Path(sys.executable), ["no-such-package-xyz", "pip"])

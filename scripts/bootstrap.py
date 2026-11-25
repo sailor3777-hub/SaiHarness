@@ -21,10 +21,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIN_PYTHON = (3, 11)
 OFFLINE_WHEELS = Path("offline") / "wheels"
-# the longest file path PySide6 6.12 creates under the project folder (".venv\Lib\site-packages\PySide6\qml\...",
+# the longest file path PySide6 6.11-6.12 creates under the project folder (".venv\Lib\site-packages\PySide6\qml\...",
 # 175 characters) plus a margin; without Windows long path support the whole path must stay under MAX_PATH
 DEEPEST_VENV_PATH = 180
 MAX_PATH = 260
+# packages PySide6 6.12 split out of PySide6_Addons; with another PySide6 they are leftovers that own the same files,
+# so they are removed together with the PySide6 packages (PYSIDE_CORE) and those are installed again
+PYSIDE_SPLIT = ("pyside6-webengine", "pyside6-pdf")
+PYSIDE_CORE = ("pyside6", "pyside6-addons", "pyside6-essentials", "shiboken6")
 REQ_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:==\s*([^\s;#]+))?")
 
 
@@ -74,6 +78,22 @@ def missing(requirements: list[tuple[str, str | None]], installed: dict[str, str
         elif wanted and have != wanted:
             bad.append(f"{name} (installed {have}, required {wanted})")
     return bad
+
+
+def stale_pyside(requirements: list[tuple[str, str | None]], installed: dict[str, str | None]) -> list[str]:
+    """Packages that another PySide6 version split out of PySide6_Addons and that do not match the pinned PySide6.
+    After a downgrade (6.12 -> 6.11) they stay and own the same DLLs as the older Addons."""
+    pin = dict(requirements).get("pyside6")
+    if not pin:
+        return []
+    return [n for n in PYSIDE_SPLIT
+            if installed.get(n) and installed[n] != pin and not installed[n].startswith(pin + ".")]
+
+
+def uninstall(python: Path, names: list[str], log=print) -> bool:
+    log("Removing packages of another PySide6 version: " + ", ".join(names) + " …")
+    cmd = [str(python), "-m", "pip", "uninstall", "-y", "--disable-pip-version-check", *names]
+    return subprocess.run(cmd).returncode == 0
 
 
 def check_python() -> str:
@@ -143,8 +163,15 @@ def install(python: Path, requirements_file: Path, log=print) -> bool:
     return subprocess.run(pip_command(python, requirements_file, None)).returncode == 0
 
 
+def problems(py: Path, reqs: list[tuple[str, str | None]]) -> tuple[list[str], list[str]]:
+    """(what is missing or wrong, stale split PySide6 packages) in one interpreter run."""
+    installed = installed_versions(py, [n for n, _ in reqs] + list(PYSIDE_SPLIT))
+    stale = stale_pyside(reqs, installed)
+    return missing(reqs, installed) + [f"{n} (left from PySide6 {installed[n]})" for n in stale], stale
+
+
 def prepare(root: Path = ROOT, venv_dir: Path | None = None, check_only: bool = False, log=print,
-            installer=install) -> int:
+            installer=install, remover=uninstall) -> int:
     """Puts the environment in order. Exit code: 0 all ready, 1 something is missing (check_only) or the installation failed."""
     venv_dir = venv_dir or root / ".venv"
     requirements_file = root / "requirements.txt"
@@ -162,7 +189,7 @@ def prepare(root: Path = ROOT, venv_dir: Path | None = None, check_only: bool = 
             log(f"Cannot create the environment: {reason}.")
             return 1
         py = ensure_venv(venv_dir, log)
-    todo = missing(reqs, installed_versions(py, [n for n, _ in reqs]))
+    todo, stale = problems(py, reqs)
     if not todo:
         return 0
     log("Missing: " + "; ".join(todo))
@@ -172,12 +199,15 @@ def prepare(root: Path = ROOT, venv_dir: Path | None = None, check_only: bool = 
     if too_long:
         log(f"Cannot install the dependencies: {too_long}.")
         return 1
+    if stale and not remover(py, stale + list(PYSIDE_CORE), log):
+        log("Removing the old PySide6 packages failed; close SaiHarness (and its browser window) and run it again.")
+        return 1
     if not installer(py, requirements_file, log):
         hint = ("The offline\\wheels folder does not cover this Python: rebuild it with scripts\\make_offline.ps1 "
                 "on a computer with internet" if wheels_dir(root) else "Check the internet connection")
         log(f"Installing the dependencies failed. {hint} and run it again.")
         return 1
-    todo = missing(reqs, installed_versions(py, [n for n, _ in reqs]))
+    todo, _ = problems(py, reqs)
     if todo:
         log("Still missing after the installation: " + "; ".join(todo))
         return 1

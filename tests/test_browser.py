@@ -24,6 +24,11 @@ DATA.mkdir(parents=True)
 db.DB_PATH = DATA / "saiharness.db"
 db.connect().close()
 os.environ["SAI_DB"] = str(db.DB_PATH)
+# shield lists of the test: fresh, so the window does not download the real ones; localhost from 127.0.0.1 is a tracker
+FILTERS = DATA / "browser" / "filters"
+FILTERS.mkdir(parents=True)
+(FILTERS / "easylist.txt").write_text("! test list\n||localhost^$third-party\n", encoding="utf-8")
+(FILTERS / "easyprivacy.txt").write_text("! test list\n", encoding="utf-8")
 
 import tools_server as ts  # noqa: E402
 from core import images  # noqa: E402
@@ -53,6 +58,9 @@ PAGES = {
 </body></html>""",
     "/next": "<html><head><title>Next</title></head><body><p>Second page</p><a href='/' target='_blank'>Home in new tab</a></body></html>",
     "/result": "<html><head><title>Result</title></head><body><p>Result page</p></body></html>",
+    "/tracker": "<html><head><title>Tracked?</title></head><body><p id='t'>clean</p>"
+                "<script src='http://localhost:%PORT%/track.js'></script></body></html>",
+    "/track.js": "document.getElementById('t').textContent = 'tracked';",
 }
 
 
@@ -66,9 +74,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/result":
             body = body.replace("Result page", "Result page " + self.path.split("?", 1)[-1])
-        data = body.encode("utf-8")
+        data = body.replace("%PORT%", str(server.server_address[1])).encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", "application/javascript" if path.endswith(".js") else "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -108,6 +116,20 @@ try:
     client.ensure_running(DATA, db.DB_PATH)
     check("window starts and answers", client.is_running(DATA), "not running")
     print(f"     (started in {time.monotonic() - t0:.1f} s)")
+
+    # --- shields ---
+    shields = client.call(DATA, "shields", {"wait": 20}, agent=False)
+    check("shields: engine loaded from the lists", shields["engine"], shields)
+    client.call(DATA, "open", {"url": BASE + "/tracker"})
+    text = client.call(DATA, "read")["text"]
+    shields = client.call(DATA, "shields", agent=False)
+    check("shields: a third-party tracker is blocked", "clean" in text and shields["blocked"] >= 1, (text, shields))
+    client.call(DATA, "shields", {"on": False}, agent=False)
+    client.call(DATA, "nav", {"action": "reload"})
+    text = client.call(DATA, "read")["text"]
+    check("shields off for the site: the tracker loads", "tracked" in text, text)
+    shields = client.call(DATA, "shields", {"on": True}, agent=False)
+    check("shields back on", shields["enabled"] and shields["off_sites"] == [], shields)
 
     state = client.call(DATA, "open", {"url": BASE + "/"})
     check("open: title", state.get("title") == "Start", state)

@@ -28,13 +28,15 @@ from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QPoint, QPointF, QTime
 from PySide6.QtGui import QAction, QIcon, QKeyEvent, QKeySequence, QWheelEvent  # noqa: E402
 from PySide6.QtNetwork import QHostAddress, QTcpServer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript  # noqa: E402
+from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineScript,  # noqa: E402
+                                      QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor)
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,  # noqa: E402
-                               QPushButton, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QMenu, QPushButton, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from core.browser import browser_dir, read_auto_allow, write_auto_allow  # noqa: E402
 from core.browser import page_js  # noqa: E402
+from core.browser.shields import Shields, site_of, upgrade_url  # noqa: E402
 from core.browser.client import ENDPOINT_NAME  # noqa: E402
 
 APP_TITLE = "SaiHarness Browser"
@@ -141,12 +143,49 @@ class View(QWebEngineView):
     def _started(self):
         self.loading = True
 
-    def _finished(self, _ok):
+    def _finished(self, ok):
         self.loading = False
+        url = self.url()
+        host = url.host().lower()
+        # the https upgrade failed (no https on this site): back to http, and not upgraded again in this run
+        if not ok and url.scheme() == "https" and host in self.host.upgraded and host not in self.host.shields.http_only:
+            self.host.shields.http_only.add(host)
+            url.setScheme("http")
+            self.setUrl(url)
 
     def createWindow(self, kind):  # target=_blank, window.open: a new tab
         background = kind == QWebEnginePage.WebWindowType.WebBrowserBackgroundTab
         return self.host.new_tab(activate=not background)
+
+
+class ShieldInterceptor(QWebEngineUrlRequestInterceptor):
+    """Every request of every page, on Qt's network thread: the GPC header, the https upgrade of a page, blocking
+    by the filter lists. Must be fast and must never raise."""
+
+    MAIN_FRAME = QWebEngineUrlRequestInfo.ResourceType.ResourceTypeMainFrame
+
+    def __init__(self, host):
+        super().__init__()
+        self.host = host
+
+    def interceptRequest(self, info):
+        try:
+            info.setHttpHeader(b"Sec-GPC", b"1")   # Global Privacy Control: "do not sell or share my data"
+            url = info.requestUrl().toString()
+            kind = info.resourceType()
+            shields = self.host.shields
+            if kind == self.MAIN_FRAME:
+                shields.page_opened(url)
+                better = upgrade_url(url)
+                host = info.requestUrl().host().lower()
+                if better and host not in shields.http_only and shields.enabled_for(site_of(url)):
+                    self.host.upgraded.add(host)
+                    info.redirect(QUrl(better))
+                return
+            if shields.check(url, info.firstPartyUrl().toString(), kind.name.removeprefix("ResourceType")):
+                info.block(True)
+        except Exception:  # noqa: BLE001 - a broken check must not break loading
+            pass
 
 
 class BrowserWindow(QMainWindow):
@@ -173,6 +212,23 @@ class BrowserWindow(QMainWindow):
         # without "QtWebEngine/x.y" sites treat it as the Chrome it is, not as an unknown browser
         self.profile.setHttpUserAgent(re.sub(r"\s*QtWebEngine/\S+", "", self.profile.httpUserAgent()))
         self.profile.downloadRequested.connect(self._download)
+
+        # shields: filter lists, third-party cookies, GPC, https upgrade (core/browser/shields.py)
+        self.shields = Shields(self.dir / "filters", seed_dirs=(ROOT / "offline" / "filters",),
+                               log=lambda text: print(text, file=sys.stderr, flush=True))
+        self.upgraded: set[str] = set()   # hosts whose page was switched to https by the shields
+        self.interceptor = ShieldInterceptor(self)
+        self.profile.setUrlRequestInterceptor(self.interceptor)
+        self.profile.cookieStore().setCookieFilter(self._cookie_allowed)
+        gpc = QWebEngineScript()
+        gpc.setName("sai-gpc")
+        gpc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        gpc.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        gpc.setRunsOnSubFrames(True)
+        gpc.setSourceCode("try{Object.defineProperty(Navigator.prototype,'globalPrivacyControl',"
+                          "{get:()=>true,configurable:true});}catch(e){}")
+        self.profile.scripts().insert(gpc)
+        self.shields.start()
 
         self.setWindowTitle(APP_TITLE)
         icon = ROOT / "ui" / "icon.ico"
@@ -211,6 +267,12 @@ class BrowserWindow(QMainWindow):
         self.address.setPlaceholderText("Address or search")
         self.address.returnPressed.connect(lambda: self.view().setUrl(to_url(self.address.text())))
         bar.addWidget(self.address)
+        self.shield_btn = QToolButton(text="🛡", toolTip="Shields: ads and trackers blocked on this site")
+        self.shield_btn.setPopupMode(QToolButton.InstantPopup)
+        self.shield_menu = QMenu(self)
+        self.shield_menu.aboutToShow.connect(self._fill_shield_menu)
+        self.shield_btn.setMenu(self.shield_menu)
+        bar.addWidget(self.shield_btn)
         self.auto_allow = QCheckBox("Auto Allow")
         self.auto_allow.setToolTip("The agent's browser actions run without asking for confirmation")
         self.auto_allow.toggled.connect(self._auto_allow_toggled)
@@ -329,6 +391,80 @@ class BrowserWindow(QMainWindow):
         self.address.setText("" if url == HOME else url)
         self.setWindowTitle(f"{v.title()} — {APP_TITLE}" if v.title() else APP_TITLE)
 
+    # --- shields ---
+
+    def _cookie_allowed(self, request) -> bool:
+        """Third-party cookies are refused (Brave's default) unless the shields are off for the site."""
+        try:
+            if not request.thirdParty:
+                return True
+            first = request.firstPartyUrl
+            first = first() if callable(first) else first
+            return not self.shields.enabled_for(site_of(first.toString()))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def current_site(self) -> str:
+        v = self.view()
+        return site_of(v.url().toString()) if v is not None else ""
+
+    def _refresh_shield(self):
+        site = self.current_site()
+        if not site:
+            self.shield_btn.setText("🛡")
+            return
+        if not self.shields.enabled_for(site):
+            self.shield_btn.setText("🛡 off")
+        elif self.shields.engine is None:
+            self.shield_btn.setText("🛡 …")
+        else:
+            n = self.shields.blocked.get(site, 0)
+            self.shield_btn.setText(f"🛡 {n}" if n else "🛡")
+
+    def _fill_shield_menu(self):
+        menu = self.shield_menu
+        menu.clear()
+        site = self.current_site()
+        if site:
+            on = self.shields.enabled_for(site)
+            toggle = menu.addAction(f"Shields for {site}")
+            toggle.setCheckable(True)
+            toggle.setChecked(on)
+            toggle.triggered.connect(lambda checked, s=site: self.set_shields(s, checked))
+            menu.addAction(f"Blocked on this page: {self.shields.blocked.get(site, 0)}").setEnabled(False)
+        if self.shields.engine is None:
+            menu.addAction(f"Not blocking yet: {self.shields.error or 'loading the lists'}").setEnabled(False)
+        else:
+            when = time.strftime("%Y-%m-%d", time.localtime(self.shields.updated))
+            menu.addAction(f"Filter lists from {when}").setEnabled(False)
+        update = menu.addAction("Update filter lists now")
+        update.triggered.connect(self._update_lists)
+        off = self.shields.settings.get("off_sites", [])
+        if off:
+            sub = menu.addMenu(f"Shields off on {len(off)} site(s)")
+            for s in off:
+                sub.addAction(f"Turn on for {s}").triggered.connect(lambda _c=False, s=s: self.set_shields(s, True))
+
+    def set_shields(self, site: str, on: bool):
+        self.shields.set_enabled(site, on)
+        self.statusBar().showMessage(f"Shields {'on' if on else 'off'} for {site}; reloading", 5000)
+        if self.current_site() == site:
+            self.view().reload()
+        self._refresh_shield()
+
+    def _update_lists(self):
+        import threading
+        self.statusBar().showMessage("Updating the filter lists…", 5000)
+        done = {}
+        threading.Thread(target=lambda: done.update(text=self.shields.update()), daemon=True).start()
+
+        def report():
+            if "text" in done:
+                self.statusBar().showMessage(done["text"].capitalize(), 10000)
+            else:
+                QTimer.singleShot(500, report)
+        QTimer.singleShot(500, report)
+
     def _download(self, req):
         folder = Path.home() / "Downloads"
         folder.mkdir(exist_ok=True)
@@ -377,6 +513,7 @@ class BrowserWindow(QMainWindow):
             self._refresh_banner()
 
     def _refresh_banner(self):
+        self._refresh_shield()
         active = self.agent_active() or self.paused
         auto = self.auto_allow.isChecked()
         if not active:
@@ -553,6 +690,18 @@ class BrowserWindow(QMainWindow):
     def cmd_quit(self):
         QTimer.singleShot(0, self.close)
         return {"closing": True}
+
+    def cmd_shields(self, site: str = "", on: bool | None = None, wait: float = 0.0):
+        """Shield state of a site (the current one by default); on switches it. wait: seconds to wait for the engine."""
+        deadline = time.monotonic() + max(0.0, min(float(wait), 60.0))
+        while self.shields.engine is None and time.monotonic() < deadline:
+            self._sleep(200)
+        site = site or self.current_site()
+        if on is not None and site:
+            self.shields.set_enabled(site, bool(on))
+        return {"site": site, "enabled": self.shields.enabled_for(site) if site else True,
+                "engine": self.shields.engine is not None, "error": self.shields.error,
+                "blocked": self.shields.blocked.get(site, 0), "off_sites": self.shields.settings.get("off_sites", [])}
 
     def cmd_status(self):
         return {**self._state(), "paused": self.paused, "auto_allow": self.auto_allow.isChecked()}
