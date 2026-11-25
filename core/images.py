@@ -13,6 +13,17 @@ from typing import Callable
 
 IMAGES_DIR = Path(os.environ.get("SAI_IMAGES_DIR") or Path(__file__).resolve().parent.parent / "data" / "images")  # the variable is for tests
 PLACEHOLDER_PREFIX = "sai-image:"
+# A tool result line with a picture the model should see (browser screenshots): the agent loop adds the picture
+# to the request for a model that sees images, the chat shows it under the result.
+SCREENSHOT_PREFIX = "Screenshot file: "
+
+
+def tool_image_paths(text: str) -> list[str]:
+    """Picture paths announced in a tool result (lines starting with SCREENSHOT_PREFIX)."""
+    if SCREENSHOT_PREFIX not in (text or ""):
+        return []
+    return [line[len(SCREENSHOT_PREFIX):].strip() for line in text.splitlines()
+            if line.startswith(SCREENSHOT_PREFIX) and line[len(SCREENSHOT_PREFIX):].strip()]
 MAX_IMAGES_PER_MESSAGE = 4
 MAX_SIDE = 1280              # long side when saving: a larger picture wastes context
 IMAGE_TOKENS = 1200          # rough estimate for one picture; the server's measurement corrects the real number

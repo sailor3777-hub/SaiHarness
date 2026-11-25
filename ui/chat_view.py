@@ -23,6 +23,7 @@ RENDER_INTERVAL_MS = 60  # while streaming, redraw no more often than this
 STICK_QUIET_MS = 400     # how many ms the scroll range must stop growing before the bottom edge is released
 THUMB_WIDTH = 180        # thumbnail width of a picture in the chat history
 GENERATED_WIDTH = 320    # width of a picture drawn by image_generate
+SCREENSHOT_WIDTH = 400   # width of a browser screenshot under its tool result
 PREVIEW_SIZE = 56        # size of an attached picture's preview above the input field
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;All files (*)"
 AGENT_LOG_HREF = "agentlog:"  # link under a delegate result: opens the subagent's work (followed by the block index)
@@ -97,6 +98,7 @@ class ChatView(QWidget):
     message_submitted = Signal(str)
     stop_requested = Signal()
     request_view_requested = Signal()
+    browser_requested = Signal()
     rewind_requested = Signal(int)  # message id: return the chat to this user message
     fork_requested = Signal(int)    # message id: copy the chat up to this user message into a new one
 
@@ -118,10 +120,13 @@ class ChatView(QWidget):
         self.show_reasoning.setChecked(True)
         self.request_btn = QPushButton("Request")
         self.request_btn.setToolTip("Show what was sent to the model in the last request (system prompt, history)")
+        self.browser_btn = QPushButton("🌐")
+        self.browser_btn.setToolTip("Open the browser window (the same browser the agent uses with the browser tools)")
         header = QHBoxLayout()
         header.addWidget(self.title, 1)
         header.addWidget(self.show_reasoning)
         header.addWidget(self.request_btn)
+        header.addWidget(self.browser_btn)
 
         self.history = QTextEdit()
         self.history.setReadOnly(True)
@@ -172,6 +177,7 @@ class ChatView(QWidget):
         self.attach_btn.clicked.connect(self._choose_files)
         self.stop_btn.clicked.connect(self.stop_requested)
         self.request_btn.clicked.connect(self.request_view_requested)
+        self.browser_btn.clicked.connect(self.browser_requested)
         self.show_reasoning.toggled.connect(lambda _on: self._render())
 
     # --- scrolling ---
@@ -440,6 +446,9 @@ class ChatView(QWidget):
         color = th.tool_error if failed else th.reasoning
         picture = imagegen.result_path(text)  # an image_generate result: show the picture itself under the text
         extra = ChatView._images_html([picture], GENERATED_WIDTH) if picture else ""
+        shots = images.tool_image_paths(text)  # a browser screenshot: what the agent saw
+        if shots and not failed:
+            extra += ChatView._images_html(shots[-1:], SCREENSHOT_WIDTH)
         return (f'<p style="color:{color}"><b>◂ {escape(b["tool_name"] or "result")}</b><br>'
                 f'{_text_html(shown)}</p>{extra}')
 

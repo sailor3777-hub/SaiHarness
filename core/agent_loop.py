@@ -4,13 +4,20 @@ ChatStreamer (worker.py) runs it for the chat and turns the callbacks into Qt si
 (core/subagent.py) runs the same loop inside a delegate call with its own callbacks.
 """
 import threading
+from pathlib import Path
 
-from core import diag, llm
+from core import diag, images, llm
 from core.context_builder import estimate_request_tokens
 from core.db import DEFAULT_MAX_STEPS
 from core.tools import parse_text_tool_calls
 
 CONTEXT_SAFETY = 1.15  # margin for token estimate error (on average it underestimates code by 15-20%)
+KEEP_SCREENSHOTS = 2   # browser screenshots kept as pictures in the request; older ones become a short note
+SCREENSHOT_INTRO = ("Screenshot from the last browser tool result above (attached for you to look at; this is not a "
+                    "message from the user):")
+SCREENSHOT_GONE = "[An earlier browser screenshot was here; removed to save context.]"
+NO_VISION_NOTE = ("\n(This model cannot see images, so the screenshot is not shown to you: use browser_read for the "
+                  "page text and the element numbers.)")
 
 LIMIT_NUDGE = ("You have used up the tool call limit and cannot call tools any more. "
                "Reply to the user in plain text: what has been done and what is still left to do.")
@@ -56,6 +63,8 @@ class AgentLoop:
         self.on_usage = on_usage or _skip
         self.log_tag = log_tag
         self.content = self.reasoning = ""
+        self.sees_images: bool | None = None  # found out on the first screenshot (llm.model_type)
+        self._shot_messages: list[int] = []   # indexes of the screenshot messages added to the request
 
     # --- context check ---
 
@@ -91,6 +100,43 @@ class AgentLoop:
                 self.on_usage(payload["prompt_tokens"], payload["completion_tokens"], raw)
                 continue
             yield kind, payload
+
+    # --- browser screenshots ---
+
+    def _model_sees_images(self) -> bool:
+        if self.sees_images is None:  # the same rule as for chat pictures: only a known text-only model is "llm"
+            self.sees_images = llm.model_type(self.base_url, self.api_key, self.model) != "llm"
+        return self.sees_images
+
+    def _last_screenshot(self, results: list) -> str:
+        """The newest screenshot announced in this round's results. For a model without vision the result gets a
+        note instead (it is saved with the result, so the chat shows why the model did not look)."""
+        found = ""
+        for r in results:
+            paths = images.tool_image_paths(r["content"])
+            if not paths:
+                continue
+            if not self._model_sees_images():
+                r["content"] = r["content"] + NO_VISION_NOTE
+                continue
+            found = paths[-1]
+        return found
+
+    def _add_screenshot(self, messages: list, path: str):
+        """The picture goes into the request as a user message after the tool results (a tool message can hold
+        only text); older screenshots of this reply are replaced by a note, so the context does not fill up."""
+        from core.vision import VisionError, image_data_url
+        try:
+            url = image_data_url(Path(path))
+        except VisionError as e:
+            diag.note(f"[browser] screenshot not attached: {e}")
+            return
+        messages.append({"role": "user", "content": [{"type": "text", "text": SCREENSHOT_INTRO},
+                                                     {"type": "image_url", "image_url": {"url": url}}]})
+        self._shot_messages.append(len(messages) - 1)
+        for index in self._shot_messages[:-KEEP_SCREENSHOTS]:
+            messages[index] = {"role": "user", "content": SCREENSHOT_GONE}
+        self._shot_messages = self._shot_messages[-KEEP_SCREENSHOTS:]
 
     def run(self, messages: list) -> bool:
         messages = list(messages)
@@ -138,11 +184,14 @@ class AgentLoop:
                 })
             if self.cancel.is_set():
                 return False  # the round is not finished: calls without results are not saved
+            shot = self._last_screenshot(results)
             assistant = {"role": "assistant", "content": self.content, "tool_calls": api_calls}
             if blocks:
                 assistant[llm.PROVIDER_BLOCKS] = blocks
             messages.append(assistant)
             messages += [{"role": "tool", "tool_call_id": r["tool_call_id"], "content": r["content"]} for r in results]
+            if shot:
+                self._add_screenshot(messages, shot)
             self.on_round({"content": self.content, "reasoning": self.reasoning, "tool_calls": api_calls}, results)
             stuck = getattr(self.router, "stuck", None)  # a tool blocked because of a repeating error
             if stuck:

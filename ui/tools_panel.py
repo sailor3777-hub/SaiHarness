@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from core import db, subagent
 from core import imagegen, vision
+from core.browser import AUTO_ALLOW_KEY as BROWSER_AUTO_ALLOW, is_browser_tool
 from core.connection import normalize_url
 from core.vision import VISION_PROFILE_KEY
 from core.mcp_manager import McpManager, ServerState, ToolInfo, load_config
@@ -402,8 +403,11 @@ class ToolsPanel(QWidget):
         return self.policies.get(tool.id) or default_policy(tool)
 
     def effective_policy(self, tool: ToolInfo) -> str:
-        """The policy the router applies: with auto-approve "ask" becomes "auto" ("deny" stays)."""
+        """The policy the router applies: with auto-approve "ask" becomes "auto" ("deny" stays). Browser tools also
+        have their own Auto Allow (the confirmation window and the browser window switch it; read on every call)."""
         policy = self.policy_for(tool)
+        if policy == "ask" and is_browser_tool(tool.name) and db.get_setting(BROWSER_AUTO_ALLOW) == "1":
+            return "auto"
         return "auto" if policy == "ask" and self.auto_approve.isChecked() else policy
 
     def _on_auto_approve(self, on: bool):

@@ -1,5 +1,6 @@
 import json
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import QMainWindow, QSplitter
 
-from core import db, imagegen, images, llm, memory, subagent, vision
+from core import db, diag, imagegen, images, llm, memory, subagent, vision
 from core.agent import hosttools
 from core.context_builder import build_messages, estimate_request_tokens
 from core.files import Selection
@@ -104,6 +105,7 @@ class MainWindow(QMainWindow):
         self.chat_view.message_submitted.connect(self.on_submit)
         self.chat_view.stop_requested.connect(self.stop_stream)
         self.chat_view.request_view_requested.connect(self.show_request)
+        self.chat_view.browser_requested.connect(self.open_browser)
         self.chat_view.rewind_requested.connect(self.rewind_to)
         self.chat_view.fork_requested.connect(self.fork_from)
         self.selector.user_changed.connect(self._remember_choice)
@@ -589,6 +591,21 @@ class MainWindow(QMainWindow):
 
     def show_request(self):
         RequestDialog(self, self.last_requests.get(self.chat_id)).exec()
+
+    def open_browser(self):
+        """The 🌐 button: brings the browser window forward, starting it first if needed (in a thread: Chromium's
+        first start takes a few seconds)."""
+        from core.browser import client
+        self.chat_view.set_status("Opening the browser…")
+        data_dir, db_path = db.DB_PATH.parent, db.DB_PATH
+
+        def run():
+            try:
+                client.call(data_dir, "show", db_path=db_path, agent=False)
+            except client.BrowserError as e:
+                diag.note(f"[browser] {e}")
+        threading.Thread(target=run, daemon=True, name="open-browser").start()
+        QTimer.singleShot(3000, lambda: self.chat_view.set_status("") if not self.stream else None)
 
     def stop_stream(self):
         if self.stream:

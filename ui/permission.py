@@ -4,7 +4,10 @@ import textwrap
 import threading
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QCheckBox, QMessageBox
+
+from core import db
+from core.browser import AUTO_ALLOW_KEY as BROWSER_AUTO_ALLOW, is_browser_tool
 
 LINE_WIDTH = 100  # longer lines are not shown: the window fits the longest line and would go off screen
 VALUE_PREVIEW_MAX = 700  # how many characters of one argument to show in the window
@@ -20,6 +23,11 @@ ARG_LABELS = {  # readable argument labels for the confirmation window
     "toolbox.memory_save": {"topic": "Topic", "title": "Title", "text": "What to remember"},
     "toolbox.memory_delete": {"id": "Entry number"},
     "toolbox.xlsx_write": {"path": "File", "sheets": "Sheets", "overwrite": "Replace existing"},
+    "toolbox.browser_open": {"url": "Address", "new_tab": "New tab"},
+    "toolbox.browser_click": {"ref": "Element", "x": "X", "y": "Y", "double": "Double click", "button": "Button"},
+    "toolbox.browser_type": {"text": "Text", "ref": "Into element", "clear": "Clear first", "submit": "Press Enter"},
+    "toolbox.browser_key": {"keys": "Keys"},
+    "toolbox.browser_nav": {"action": "Action"},
 }
 FULL_ARGUMENTS = {("toolbox.shell_run", "command")}  # the command is shown in full: its tail must not hide behind "…"
 
@@ -59,6 +67,7 @@ class PermissionBroker(QObject):
         self._timeout = timeout
         self._ids = itertools.count(1)
         self._pending: dict[int, list] = {}  # id -> [Event, answer]
+        self.browser_box: QMessageBox | None = None  # the open browser confirmation (tests answer it)
         self._lock = threading.Lock()
         self.asked.connect(self._on_asked)
 
@@ -84,14 +93,38 @@ class PermissionBroker(QObject):
         """In the main thread: shows the question and passes the answer to the waiting thread."""
         allowed = False
         try:
-            reply = QMessageBox.question(
-                self._parent_widget, "Allow the tool call?", f"{tool_id}\n\n{text}",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            allowed = reply == QMessageBox.Yes
+            if is_browser_tool(tool_id.rsplit(".", 1)[-1]):
+                allowed = self._ask_browser(tool_id, text)
+            else:
+                reply = QMessageBox.question(
+                    self._parent_widget, "Allow the tool call?", f"{tool_id}\n\n{text}",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                allowed = reply == QMessageBox.Yes
         finally:  # the window did not open or crashed: the thread gets a refusal at once instead of waiting for the timeout
             with self._lock:
                 entry = self._pending.get(rid)
                 if entry is not None:
                     entry[1] = allowed
                     entry[0].set()
+
+    def _ask_browser(self, tool_id: str, text: str) -> bool:
+        """A browser action: Allow (this once) or Deny, and the Auto Allow box (no more questions for browser actions,
+        until it is turned off here, in the browser window or by its banner)."""
+        box = QMessageBox(QMessageBox.Question, "Allow the browser action?", f"{tool_id}\n\n{text}",
+                          parent=self._parent_widget)
+        allow = box.addButton("Allow", QMessageBox.AcceptRole)
+        box.addButton("Deny", QMessageBox.RejectRole)
+        box.setDefaultButton(allow)
+        auto = QCheckBox("Auto Allow: the agent's browser actions run without asking (you can watch them in the "
+                         "browser window and pause it there)")
+        box.setCheckBox(auto)
+        self.browser_box = box  # tests find and answer the open window here
+        try:
+            box.exec()
+        finally:
+            self.browser_box = None
+        allowed = box.clickedButton() is allow
+        if allowed and auto.isChecked():
+            db.set_setting(BROWSER_AUTO_ALLOW, "1")
+        return allowed

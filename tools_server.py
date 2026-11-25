@@ -752,5 +752,112 @@ def shell_stop(run_id: int) -> str:
     return f"run_id={run_id} was stopped. Output so far: shell_output with run_id={run_id}."
 
 
+BROWSER_ACT = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+BROWSER_LOOK = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+
+
+def _browser(cmd: str, **args):
+    """A command to the browser window (core/browser, browser_host.py); the window is started when needed."""
+    from core.browser import client
+    db = os.environ.get("SAI_DB")
+    data_dir = Path(db).resolve().parent if db else NOTES_DIR.parent
+    return client.call(data_dir, cmd, args, db_path=Path(db).resolve() if db else None)
+
+
+def _browser_action(done: str, cmd: str, **args) -> str:
+    """Runs an action, then takes a screenshot: the model sees the result of what it did at once."""
+    from core.browser import text as btext
+    from core.browser.client import BrowserError
+    try:
+        state = _browser(cmd, **args)
+    except BrowserError as e:
+        return ERROR_PREFIX + f"{e}"
+    done = state.get("clicked") and f"click {state['clicked']}" or done
+    try:
+        return btext.action(done, state, _browser("screenshot", marks=True))
+    except BrowserError as e:
+        return btext.action(done, state, shot_error=str(e))
+
+
+@tool("Opens an address in the user's browser window (a real browser with the user's logins). url: an address "
+      "(https://…, example.com) or search words. new_tab=true opens it in a new tab. The answer has a screenshot "
+      "with numbered clickable elements; browser_read gives the page text.", BROWSER_ACT)
+def browser_open(url: str, new_tab: bool = False) -> str:
+    if not url.strip():
+        return ERROR_PREFIX + "url is empty."
+    return _browser_action(f"open {url.strip()}", "open", url=url.strip(), new_tab=bool(new_tab))
+
+
+@tool("Reads the page open in the browser: its numbered clickable elements (links, buttons, fields with their "
+      "values) and its text. A long text comes in chunks: the end says which offset to read next.", BROWSER_LOOK)
+def browser_read(offset: int = 0) -> str:
+    from core.browser import text as btext
+    from core.browser.client import BrowserError
+    try:
+        return btext.read(_browser("read"), int(offset))
+    except BrowserError as e:
+        return ERROR_PREFIX + f"{e}"
+
+
+@tool("Takes a screenshot of the browser page. marks=true (default) draws numbers on clickable elements, so "
+      "browser_click(ref=N) can click what you see.", BROWSER_LOOK)
+def browser_screenshot(marks: bool = True) -> str:
+    from core.browser import text as btext
+    from core.browser.client import BrowserError
+    try:
+        return btext.screenshot(_browser("screenshot", marks=bool(marks)))
+    except BrowserError as e:
+        return ERROR_PREFIX + f"{e}"
+
+
+@tool("Clicks in the browser: ref is an element number from the last screenshot or browser_read (most reliable), "
+      "or x and y are pixel coordinates of the last screenshot. double=true double-clicks; button: left, right or "
+      "middle. The answer has a new screenshot.", BROWSER_ACT)
+def browser_click(ref: int = 0, x: int = -1, y: int = -1, double: bool = False, button: str = "left") -> str:
+    return _browser_action("click", "click", ref=int(ref), x=x, y=y, double=bool(double), button=button)
+
+
+@tool("Types text in the browser like a keyboard. ref: the field number (it is clicked first); without ref the text "
+      "goes to the focused field. clear=true erases the field first, submit=true presses Enter after typing. "
+      "The answer has a new screenshot.", BROWSER_ACT)
+def browser_type(text: str, ref: int = 0, clear: bool = False, submit: bool = False) -> str:
+    return _browser_action(f"typed {len(text)} characters" + (f" into [{ref}]" if ref else "") + (" and pressed Enter" if submit else ""),
+                           "type", text=text, ref=int(ref), clear=bool(clear), submit=bool(submit))
+
+
+@tool("Presses a key or a shortcut in the browser: Enter, Tab, Escape, Backspace, ArrowDown, PageDown, ctrl+a, "
+      "shift+Tab and so on. The answer has a new screenshot.", BROWSER_ACT)
+def browser_key(keys: str) -> str:
+    return _browser_action(f"pressed {keys}", "key", keys=keys)
+
+
+@tool("Scrolls the browser page: direction down, up, left or right; amount in screens (1 = about one screen, 0.5 "
+      "= half). ref scrolls inside the element with that number (a list, a chat). The answer has a new screenshot.",
+      BROWSER_LOOK)
+def browser_scroll(direction: str = "down", amount: float = 1.0, ref: int = 0) -> str:
+    return _browser_action(f"scrolled {direction}", "scroll", direction=direction, amount=float(amount), ref=int(ref))
+
+
+@tool("Browser navigation: action back, forward, reload or stop. The answer has a new screenshot.", BROWSER_ACT)
+def browser_nav(action: str) -> str:
+    return _browser_action(action, "nav", action=action.strip().lower())
+
+
+@tool("Lists the browser tabs (number, title, address) and recent downloads; switch_to=N makes tab N active.",
+      BROWSER_LOOK)
+def browser_tabs(switch_to: int = -1) -> str:
+    from core.browser import text as btext
+    from core.browser.client import BrowserError
+    try:
+        return btext.tabs(_browser("tabs", switch_to=int(switch_to)))
+    except BrowserError as e:
+        return ERROR_PREFIX + f"{e}"
+
+
+@tool("Waits up to 30 seconds for the page (something loads or changes), then takes a screenshot.", BROWSER_LOOK)
+def browser_wait(seconds: float = 2.0) -> str:
+    return _browser_action(f"waited {seconds} s", "wait", seconds=float(seconds))
+
+
 if __name__ == "__main__":
     mcp.run("stdio")
