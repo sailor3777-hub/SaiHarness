@@ -26,6 +26,8 @@ GENERATED_WIDTH = 320    # width of a picture drawn by image_generate
 PREVIEW_SIZE = 56        # size of an attached picture's preview above the input field
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;All files (*)"
 AGENT_LOG_HREF = "agentlog:"  # link under a delegate result: opens the subagent's work (followed by the block index)
+TIME_MACHINE_HREF = "timemachine:"  # clock under a user message: return / fork from it (followed by the message id)
+TIME_MACHINE_ICON = "🕒"
 
 
 def _image_files(mime) -> list[str]:
@@ -95,6 +97,8 @@ class ChatView(QWidget):
     message_submitted = Signal(str)
     stop_requested = Signal()
     request_view_requested = Signal()
+    rewind_requested = Signal(int)  # message id: return the chat to this user message
+    fork_requested = Signal(int)    # message id: copy the chat up to this user message into a new one
 
     def __init__(self):
         super().__init__()
@@ -184,6 +188,8 @@ class ChatView(QWidget):
             anchor = self.history.anchorAt(event.position().toPoint())
             if anchor.startswith(AGENT_LOG_HREF):
                 self._show_agent_log(anchor[len(AGENT_LOG_HREF):])
+            elif anchor.startswith(TIME_MACHINE_HREF):
+                self._show_time_machine(anchor[len(TIME_MACHINE_HREF):])
         return super().eventFilter(obj, event)
 
     def _show_agent_log(self, index: str):
@@ -207,6 +213,29 @@ class ChatView(QWidget):
         layout.addWidget(view, 1)
         layout.addWidget(close)
         dialog.exec()
+
+    def _show_time_machine(self, message_id: str):
+        """The window of the clock under a user message: Return to this point / Fork from here."""
+        try:
+            mid = int(message_id)
+        except ValueError:
+            return
+        block = next((b for b in self._blocks if b.get("id") == mid), None)
+        if block is None:
+            return
+        choice = TimeMachineDialog(self, block["content"], len(block.get("images") or [])).choose()
+        if choice == TimeMachineDialog.REWIND:
+            self.rewind_requested.emit(mid)
+        elif choice == TimeMachineDialog.FORK:
+            self.fork_requested.emit(mid)
+
+    def restore_input(self, text: str, image_paths=()):
+        """Puts a message back into the input field (the time machine): its text and the pictures still on disk."""
+        self.input.setPlainText(text)
+        self.input.moveCursor(QTextCursor.End)
+        self.pending = [p for p in image_paths if os.path.exists(p)][:images.MAX_IMAGES_PER_MESSAGE]
+        self._rebuild_preview()
+        self.input.setFocus()
 
     # --- input ---
 
@@ -306,12 +335,12 @@ class ChatView(QWidget):
         return {
             "role": m["role"], "content": m["content"], "reasoning": get("reasoning"), "live": False,
             "tool_calls": json.loads(calls) if calls else [], "tool_name": get("tool_name"),
-            "images": images.decode_paths(get("images")), "agent_log": get("agent_log"),
+            "images": images.decode_paths(get("images")), "agent_log": get("agent_log"), "id": get("id") or None,
         }
 
-    def append_message(self, role: str, content: str, reasoning: str = "", image_paths=None):
+    def append_message(self, role: str, content: str, reasoning: str = "", image_paths=None, message_id=None):
         self._blocks.append({"role": role, "content": content, "reasoning": reasoning, "live": False,
-                             "tool_calls": [], "tool_name": "", "images": list(image_paths or [])})
+                             "tool_calls": [], "tool_name": "", "images": list(image_paths or []), "id": message_id})
         self._render(scroll_to_end=True)
 
     def begin_live(self, reasoning: str = "", content: str = ""):
@@ -385,6 +414,9 @@ class ChatView(QWidget):
             out.append(
                 f'<p style="color:{th.tool}">▸ {escape(describe_call(fn.get("name", "?"), fn.get("arguments", "")))}</p>'
             )
+        if b["role"] == "user" and b.get("id"):
+            out.append(f'<p style="margin-top:0"><a href="{TIME_MACHINE_HREF}{b["id"]}" '
+                       f'style="color:{th.reasoning}; text-decoration:none">{TIME_MACHINE_ICON}</a></p>')
         return "".join(out)
 
     @staticmethod
@@ -492,3 +524,51 @@ class ChatView(QWidget):
         old = bar.value()
         self._set_live_html(self._block_html(live))
         bar.setValue(bar.maximum() if at_bottom else old)
+
+
+class TimeMachineDialog(QDialog):
+    """The time machine's window for one user message."""
+
+    REWIND, FORK = "rewind", "fork"
+    PREVIEW_CHARS = 300
+
+    def __init__(self, parent, text: str, image_count: int = 0):
+        super().__init__(parent)
+        self.setWindowTitle("Time machine")
+        self.choice = ""
+        shown = text if len(text) <= self.PREVIEW_CHARS else text[:self.PREVIEW_CHARS].rstrip() + "…"
+        if image_count:
+            shown = (shown + "\n" if shown else "") + f"[images: {image_count}]"
+        layout = QVBoxLayout(self)
+        quote = QLabel(shown)
+        quote.setWordWrap(True)
+        quote.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.rewind_btn = QPushButton("Return to this point")
+        self.rewind_btn.setToolTip("Delete this message and everything after it; the message goes back into the input field")
+        self.fork_btn = QPushButton("Fork from here")
+        self.fork_btn.setToolTip("A new chat with the messages before this one; this chat stays as it is")
+        cancel = QPushButton("Cancel")
+        note = QLabel("Return deletes this message and everything after it from the chat; it cannot be undone.")
+        note.setWordWrap(True)
+        note.setObjectName("status")
+        layout.addWidget(quote)
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        row.addWidget(self.rewind_btn)
+        row.addWidget(self.fork_btn)
+        row.addStretch(1)
+        row.addWidget(cancel)
+        layout.addLayout(row)
+        self.rewind_btn.clicked.connect(lambda: self._pick(self.REWIND))
+        self.fork_btn.clicked.connect(lambda: self._pick(self.FORK))
+        cancel.clicked.connect(self.reject)
+        self.setMinimumWidth(440)
+
+    def _pick(self, choice: str):
+        self.choice = choice
+        self.accept()
+
+    def choose(self) -> str:
+        """Shows the window; returns REWIND, FORK or "" (cancelled)."""
+        self.exec()
+        return self.choice

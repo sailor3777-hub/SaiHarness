@@ -104,6 +104,8 @@ class MainWindow(QMainWindow):
         self.chat_view.message_submitted.connect(self.on_submit)
         self.chat_view.stop_requested.connect(self.stop_stream)
         self.chat_view.request_view_requested.connect(self.show_request)
+        self.chat_view.rewind_requested.connect(self.rewind_to)
+        self.chat_view.fork_requested.connect(self.fork_from)
         self.selector.user_changed.connect(self._remember_choice)
         self.selector.profiles_changed.connect(self._refresh_lock)
 
@@ -272,6 +274,45 @@ class MainWindow(QMainWindow):
             self.files_panel.set_scale(self._scale.get(s["key"], 1.0))
             self.files_panel.set_actual(prompt_tokens)
 
+    # --- time machine ---
+
+    def _time_machine_message(self, message_id: int):
+        """The user message of the current chat, or None (with the reason in the status) if it cannot be used now."""
+        m = db.get_message(message_id)
+        if m is None or m["chat_id"] != self.chat_id or m["role"] != "user":
+            self.chat_view.set_status("This message is no longer in the chat")
+            return None
+        return m
+
+    def rewind_to(self, message_id: int):
+        """Return to this point: the message and everything after it leave the chat, the message goes into the input."""
+        if self.stream and self.stream["chat_id"] == self.chat_id:
+            self.chat_view.set_status("Stop the reply first")
+            return
+        m = self._time_machine_message(message_id)
+        if m is None:
+            return
+        db.rewind_chat(self.chat_id, message_id)
+        self.last_requests.pop(self.chat_id, None)
+        self._last_usage.pop(self.chat_id, None)
+        self.chat_view.set_messages(db.list_messages(self.chat_id))
+        self.chat_view.restore_input(m["content"], images.decode_paths(m["images"]))
+        self._update_status()
+        self._refresh_context_info()
+        self.chat_list.reload(select_id=self.chat_id)
+
+    def fork_from(self, message_id: int):
+        """Fork from here: a copy of the chat up to this message (not included) opens, the message goes into its input.
+        The original chat is not changed (a reply running in it goes on)."""
+        m = self._time_machine_message(message_id)
+        if m is None:
+            return
+        fork_id = db.fork_chat(self.chat_id, message_id)
+        self.chat_list.reload(select_id=fork_id)
+        if self.chat_id != fork_id:
+            self.open_chat(fork_id)
+        self.chat_view.restore_input(m["content"], images.decode_paths(m["images"]))
+
     def on_renamed(self, chat_id: int, title: str):
         if chat_id == self.chat_id:
             self.chat_view.set_title(title)
@@ -386,11 +427,11 @@ class MainWindow(QMainWindow):
             self.chat_view.set_title(title)
         if chat["profile"] != profile["name"]:
             db.set_chat_profile(self.chat_id, profile["name"])
-        db.add_message(self.chat_id, "user", text, images=images.encode_paths(picked))
+        message_id = db.add_message(self.chat_id, "user", text, images=images.encode_paths(picked))
         if telegram is None:
             self.chat_view.input.clear()
             self.chat_view.clear_pending()
-        self.chat_view.append_message("user", text, image_paths=picked)
+        self.chat_view.append_message("user", text, image_paths=picked, message_id=message_id)
 
         policy = self._telegram_policy if telegram is not None else self.tools_panel.effective_policy
         router = ToolRouter(self.tools_panel.router_manager, catalog, policy_for=policy) if catalog else None

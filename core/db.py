@@ -352,6 +352,50 @@ def list_messages(chat_id: int) -> list[sqlite3.Row]:
         return conn.execute("SELECT * FROM messages WHERE chat_id=? ORDER BY id", (chat_id,)).fetchall()
 
 
+def get_message(message_id: int):
+    with connect() as conn:
+        return conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+
+
+# --- time machine: going back to a user message ---
+
+FORK_PREFIX = "Fork "
+_MESSAGE_COLUMNS = "role, content, created_at, reasoning, tool_calls, tool_call_id, tool_name, images, agent_log"
+
+
+def rewind_chat(chat_id: int, message_id: int) -> int:
+    """Deletes the message and everything after it in the chat. Returns the number of deleted messages.
+    Picture files stay on disk (a fork may share them)."""
+    with connect() as conn:
+        n = conn.execute("DELETE FROM messages WHERE chat_id=? AND id>=?", (chat_id, message_id)).rowcount
+        conn.execute("UPDATE chats SET updated_at=datetime('now') WHERE id=?", (chat_id,))
+    return n
+
+
+def fork_chat(chat_id: int, message_id: int) -> int:
+    """A new chat "Fork <title>" with the messages before message_id, in the same project, with the same profile,
+    files, tools and agents. The original is not changed. Returns the new chat's id."""
+    with connect() as conn:
+        chat = conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
+        if chat is None:
+            raise ValueError(f"no chat {chat_id}")
+        new_id = conn.execute(
+            "INSERT INTO chats(title, profile, project_id) VALUES(?,?,?)",
+            (FORK_PREFIX + chat["title"], chat["profile"], chat["project_id"]),
+        ).lastrowid
+        conn.execute(
+            f"INSERT INTO messages(chat_id, {_MESSAGE_COLUMNS}) SELECT ?, {_MESSAGE_COLUMNS} FROM messages"
+            " WHERE chat_id=? AND id<? ORDER BY id", (new_id, chat_id, message_id),
+        )
+        conn.execute("INSERT INTO chat_context(chat_id, path, mode) SELECT ?, path, mode FROM chat_context WHERE chat_id=?",
+                     (new_id, chat_id))
+        conn.execute("INSERT INTO chat_tools(chat_id, tool_id) SELECT ?, tool_id FROM chat_tools WHERE chat_id=?",
+                     (new_id, chat_id))
+        conn.execute("INSERT INTO chat_agents(chat_id, profile) SELECT ?, profile FROM chat_agents WHERE chat_id=?",
+                     (new_id, chat_id))
+    return new_id
+
+
 def save_profile(name, connection, base_model, system_prompt, temperature, max_tokens, memory,
                  max_steps=DEFAULT_MAX_STEPS, memory_rules="", agent_description: str | None = None):
     """agent_description=None keeps the stored description (a new profile gets an empty one)."""
