@@ -31,7 +31,7 @@ check("catalog: header and lines", text.startswith("Tools. Call them only throug
 check("catalog: description cut to the first sentence", "Allowed" not in text)
 check("empty catalog = empty string", Catalog([]).text() == "")
 big = Catalog([T("s", f"t{i}", "description", {}) for i in range(CATALOG_MAX_LISTED + 1)]).text()
-check("a large catalog is not listed", "the catalog is not listed" in big and "t0" not in big and "s (41)" in big, big)
+check("a large catalog is not listed", "the catalog is not listed" in big and "t0" not in big and f"s ({CATALOG_MAX_LISTED + 1})" in big, big)
 check("find with word forms", [t.name for t in cat.find("read files")] == ["fs_read"] or "fs_read" in [t.name for t in cat.find("files")], [t.name for t in cat.find("files")])
 check("find: calculate", [t.name for t in cat.find("calculate expression")][:1] == ["calc"], [t.name for t in cat.find("calculate expression")])
 check("find: nothing", cat.find("quantum teleportation") == [])

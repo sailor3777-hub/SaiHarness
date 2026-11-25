@@ -19,12 +19,13 @@ def is_browser_tool(name: str) -> bool:
     return name.startswith(TOOL_PREFIX)
 
 
-def read_auto_allow(db_path) -> bool:
-    """The Auto Allow switch from the app database (read straight from SQLite: the browser process has no core.db)."""
+def read_auto_allow(db_path, key: str = AUTO_ALLOW_KEY) -> bool:
+    """An Auto Allow switch from the app database (read straight from SQLite: the browser process has no core.db).
+    key: the browser's by default; computer use (core.computer) has its own."""
     try:
         con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         try:
-            row = con.execute("SELECT value FROM app_settings WHERE key=?", (AUTO_ALLOW_KEY,)).fetchone()
+            row = con.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
         finally:
             con.close()
     except sqlite3.Error:
@@ -32,14 +33,14 @@ def read_auto_allow(db_path) -> bool:
     return bool(row) and row[0] == "1"
 
 
-def write_auto_allow(db_path, on: bool):
+def write_auto_allow(db_path, on: bool, key: str = AUTO_ALLOW_KEY):
     con = sqlite3.connect(str(db_path), timeout=10)
     try:
         with con:
             if on:
                 con.execute("INSERT INTO app_settings(key, value) VALUES(?, '1') "
-                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTO_ALLOW_KEY,))
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key,))
             else:
-                con.execute("DELETE FROM app_settings WHERE key=?", (AUTO_ALLOW_KEY,))
+                con.execute("DELETE FROM app_settings WHERE key=?", (key,))
     finally:
         con.close()

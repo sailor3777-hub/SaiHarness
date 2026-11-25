@@ -12,12 +12,13 @@ from core.db import DEFAULT_MAX_STEPS
 from core.tools import parse_text_tool_calls
 
 CONTEXT_SAFETY = 1.15  # margin for token estimate error (on average it underestimates code by 15-20%)
-KEEP_SCREENSHOTS = 2   # browser screenshots kept as pictures in the request; older ones become a short note
-SCREENSHOT_INTRO = ("Screenshot from the last browser tool result above (attached for you to look at; this is not a "
+KEEP_SCREENSHOTS = 2   # browser / desktop screenshots kept as pictures in the request; older ones become a short note
+SCREENSHOT_INTRO = ("Screenshot from the last tool result above (attached for you to look at; this is not a "
                     "message from the user):")
-SCREENSHOT_GONE = "[An earlier browser screenshot was here; removed to save context.]"
-NO_VISION_NOTE = ("\n(This model cannot see images, so the screenshot is not shown to you: use browser_read for the "
-                  "page text and the element numbers.)")
+SCREENSHOT_GONE = "[An earlier screenshot was here; removed to save context.]"
+NO_VISION_NOTE = ("\n(This model cannot see images, so the screenshot is not shown to you: in the browser use "
+                  "browser_read for the page text and the element numbers; the computer_* tools need a model that "
+                  "sees images.)")
 
 LIMIT_NUDGE = ("You have used up the tool call limit and cannot call tools any more. "
                "Reply to the user in plain text: what has been done and what is still left to do.")

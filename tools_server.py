@@ -859,5 +859,108 @@ def browser_wait(seconds: float = 2.0) -> str:
     return _browser_action(f"waited {seconds} s", "wait", seconds=float(seconds))
 
 
+# --- computer use: the Windows desktop (computer_host.py, core/computer) ---
+
+COMPUTER_ACT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
+COMPUTER_LOOK = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+
+
+def _xy_help() -> str:
+    from core.computer import coords
+    if coords.mode() == "norm1000":
+        return ("x, y: a point on the last computer_screenshot on a 0–1000 scale (0,0 top left, 1000,1000 bottom "
+                "right, whatever the picture size)")
+    return "x, y: pixels of the last computer_screenshot (0,0 top left)"
+
+
+def _computer(cmd: str, **args):
+    from core.computer import client
+    db = os.environ.get("SAI_DB")
+    data_dir = Path(db).resolve().parent if db else NOTES_DIR.parent
+    return client.call(data_dir, cmd, args, db_path=Path(db).resolve() if db else None)
+
+
+def _computer_action(done: str, cmd: str, **args) -> str:
+    """Runs an action, then takes a screenshot: the model sees what its action did at once."""
+    from core.computer import text as ctext
+    from core.computer.client import ComputerError
+    try:
+        state = _computer(cmd, **args)
+    except ComputerError as e:
+        return ERROR_PREFIX + f"{e}"
+    try:
+        return ctext.action(done, _computer("screenshot"))
+    except ComputerError as e:
+        return ctext.action(done, shot_error=str(e), state=state)
+
+
+@tool("Takes a screenshot of the user's Windows desktop (the primary screen) to see what is on it: windows, "
+      "buttons, text, the mouse cursor. The buttons, fields and list items of the active window and the taskbar "
+      "get pink numbers and are listed with their names: click them with computer_click(ref=N). Every computer_* "
+      "action also answers with a fresh screenshot.", COMPUTER_LOOK)
+def computer_screenshot() -> str:
+    from core.computer import text as ctext
+    from core.computer.client import ComputerError
+    try:
+        return ctext.screenshot(_computer("screenshot"))
+    except ComputerError as e:
+        return ERROR_PREFIX + f"{e}"
+
+
+@tool("Clicks with the mouse on the user's desktop. ref: an element number from the last screenshot (most "
+      "reliable); otherwise " + _xy_help() + ". button: left (default), right or middle; double=true for a double "
+      "click (open a file or icon).", COMPUTER_ACT)
+def computer_click(ref: int = 0, x: float = -1, y: float = -1, button: str = "left", double: bool = False) -> str:
+    where = f"[{int(ref)}]" if ref else f"at ({x:g}, {y:g})"
+    return _computer_action(f"{'double ' if double else ''}{button} click {where}", "click",
+                            ref=int(ref), x=x, y=y, button=button, double=bool(double))
+
+
+@tool("Types text on the user's desktop like a keyboard (any language, line breaks become Enter). ref: the number "
+      "of a field from the last screenshot, it is clicked first (the click puts the cursor where it lands, so text "
+      "already in the field stays); clear=true replaces what the field holds. Without ref the text goes to the "
+      "focused field. The screenshot list shows a field's value: check it. For shortcuts use computer_key.",
+      COMPUTER_ACT)
+def computer_type(text: str, ref: int = 0, clear: bool = False) -> str:
+    done = ("replaced the text with " if clear else "typed ") + f"{len(text)} characters"
+    return _computer_action(done + (f" in [{int(ref)}]" if ref else ""), "type", text=text, ref=int(ref),
+                            clear=bool(clear))
+
+
+@tool("Presses a key or shortcut on the user's desktop: enter, tab, escape, backspace, delete, up, down, pagedown, "
+      "f5, ctrl+s, ctrl+a, alt+f4, alt+tab, win+r, ctrl+shift+escape. Several in a row: separated by spaces, e.g. "
+      "\"ctrl+a delete\".", COMPUTER_ACT)
+def computer_key(keys: str) -> str:
+    return _computer_action(f"pressed {keys}", "key", keys=keys)
+
+
+@tool("Scrolls with the mouse wheel on the user's desktop over element ref (a number from the screenshot) or at "
+      "the point x, y (the window under it scrolls). direction: down, up, left or right; amount: wheel notches "
+      "(default 5, about 15 lines).", COMPUTER_ACT)
+def computer_scroll(ref: int = 0, x: float = -1, y: float = -1, direction: str = "down", amount: int = 5) -> str:
+    where = f"over [{int(ref)}]" if ref else f"at ({x:g}, {y:g})"
+    return _computer_action(f"scrolled {direction} {where}", "scroll", ref=int(ref), x=x, y=y, direction=direction,
+                            amount=int(amount))
+
+
+@tool("Drags with the mouse on the user's desktop from x1, y1 to x2, y2 (holding the left button): moves windows, "
+      "files, sliders, selects text. Coordinates as in computer_click.", COMPUTER_ACT)
+def computer_drag(x1: float, y1: float, x2: float, y2: float) -> str:
+    return _computer_action(f"dragged ({x1:g}, {y1:g}) → ({x2:g}, {y2:g})", "drag", x1=x1, y1=y1, x2=x2, y2=y2)
+
+
+@tool("Starts a program or opens a file, folder or address on the user's computer the way Windows does: notepad, "
+      "calc, explorer, mspaint, a full path like C:\\Users\\me\\report.docx, a folder, https://..., ms-settings:. "
+      "The answer has a screenshot after the program had time to appear.", COMPUTER_ACT)
+def computer_open(app: str) -> str:
+    return _computer_action(f"opened {app}", "open", app=app)
+
+
+@tool("Waits up to 30 seconds (a program starts, something loads), then takes a screenshot of the desktop.",
+      COMPUTER_LOOK)
+def computer_wait(seconds: float = 2.0) -> str:
+    return _computer_action(f"waited {seconds:g} s", "wait", seconds=float(seconds))
+
+
 if __name__ == "__main__":
     mcp.run("stdio")

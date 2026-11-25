@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QMessageBox
 
 from core import db
 from core.browser import AUTO_ALLOW_KEY as BROWSER_AUTO_ALLOW, is_browser_tool
+from core.computer import AUTO_ALLOW_KEY as COMPUTER_AUTO_ALLOW, is_computer_tool
 
 LINE_WIDTH = 100  # longer lines are not shown: the window fits the longest line and would go off screen
 VALUE_PREVIEW_MAX = 700  # how many characters of one argument to show in the window
@@ -28,7 +29,19 @@ ARG_LABELS = {  # readable argument labels for the confirmation window
     "toolbox.browser_type": {"text": "Text", "ref": "Into element", "clear": "Clear first", "submit": "Press Enter"},
     "toolbox.browser_key": {"keys": "Keys"},
     "toolbox.browser_nav": {"action": "Action"},
+    "toolbox.computer_click": {"ref": "Element", "x": "X", "y": "Y", "button": "Button", "double": "Double click"},
+    "toolbox.computer_type": {"text": "Text", "ref": "Into element", "clear": "Replace the field's text"},
+    "toolbox.computer_key": {"keys": "Keys"},
+    "toolbox.computer_scroll": {"ref": "Element", "x": "X", "y": "Y", "direction": "Direction",
+                                "amount": "Wheel notches"},
+    "toolbox.computer_drag": {"x1": "From X", "y1": "From Y", "x2": "To X", "y2": "To Y"},
+    "toolbox.computer_open": {"app": "Program / file / address"},
 }
+COMPUTER_WARNING = ("The agent will use the real mouse and keyboard of this computer: it can open any program, type "
+                    "anywhere, delete files and send messages. Stop it with Ctrl+Alt+Esc or by moving the mouse to "
+                    "the top left corner of the screen.")
+COMPUTER_AUTO_TEXT = ("Auto Allow computer use: ALL the agent's mouse and keyboard actions run without asking, until "
+                      "you turn it off (on the agent banner or the Tools tab). Use only while you watch the screen.")
 FULL_ARGUMENTS = {("toolbox.shell_run", "command")}  # the command is shown in full: its tail must not hide behind "…"
 
 
@@ -68,6 +81,7 @@ class PermissionBroker(QObject):
         self._ids = itertools.count(1)
         self._pending: dict[int, list] = {}  # id -> [Event, answer]
         self.browser_box: QMessageBox | None = None  # the open browser confirmation (tests answer it)
+        self.computer_box: QMessageBox | None = None  # the open computer-use confirmation (tests answer it)
         self._lock = threading.Lock()
         self.asked.connect(self._on_asked)
 
@@ -93,8 +107,11 @@ class PermissionBroker(QObject):
         """In the main thread: shows the question and passes the answer to the waiting thread."""
         allowed = False
         try:
-            if is_browser_tool(tool_id.rsplit(".", 1)[-1]):
+            name = tool_id.rsplit(".", 1)[-1]
+            if is_browser_tool(name):
                 allowed = self._ask_browser(tool_id, text)
+            elif is_computer_tool(name):
+                allowed = self._ask_computer(tool_id, text)
             else:
                 reply = QMessageBox.question(
                     self._parent_widget, "Allow the tool call?", f"{tool_id}\n\n{text}",
@@ -127,4 +144,25 @@ class PermissionBroker(QObject):
         allowed = box.clickedButton() is allow
         if allowed and auto.isChecked():
             db.set_setting(BROWSER_AUTO_ALLOW, "1")
+        return allowed
+
+    def _ask_computer(self, tool_id: str, text: str) -> bool:
+        """A desktop action (mouse / keyboard): Allow (this once) or Deny, and its own Auto Allow box with a sterner
+        warning than the browser's; the box is unchecked every time."""
+        box = QMessageBox(QMessageBox.Warning, "Allow the agent to use the computer?",
+                          f"{tool_id}\n\n{text}\n\n{COMPUTER_WARNING}", parent=self._parent_widget)
+        allow = box.addButton("Allow", QMessageBox.AcceptRole)
+        deny = box.addButton("Deny", QMessageBox.RejectRole)
+        box.setDefaultButton(deny)
+        auto = QCheckBox(COMPUTER_AUTO_TEXT)
+        auto.setStyleSheet("color:#e04050;font-weight:bold;")
+        box.setCheckBox(auto)
+        self.computer_box = box
+        try:
+            box.exec()
+        finally:
+            self.computer_box = None
+        allowed = box.clickedButton() is allow
+        if allowed and auto.isChecked():
+            db.set_setting(COMPUTER_AUTO_ALLOW, "1")
         return allowed

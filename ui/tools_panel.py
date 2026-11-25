@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from core import db, subagent
 from core import imagegen, vision
 from core.browser import AUTO_ALLOW_KEY as BROWSER_AUTO_ALLOW, is_browser_tool
+from core.computer import AUTO_ALLOW_KEY as COMPUTER_AUTO_ALLOW, is_computer_tool
 from core.connection import normalize_url
 from core.vision import VISION_PROFILE_KEY
 from core.mcp_manager import McpManager, ServerState, ToolInfo, load_config
@@ -77,6 +78,14 @@ class ToolsPanel(QWidget):
         self.auto_warning = QLabel(AUTO_APPROVE_WARNING)
         self.auto_warning.setObjectName("status")
         self.auto_warning.setWordWrap(True)
+        # computer use has its own switch (also set by its confirmation window and turned off on the agent banner)
+        self.computer_auto = QCheckBox("Auto Allow computer use (mouse and keyboard)")
+        self.computer_auto.setToolTip("computer_* tools set to \"Ask for confirmation\" run without the window.\n"
+                                      "Stop the agent: Ctrl+Alt+Esc or the mouse to the top left corner.")
+        self.computer_auto.setChecked(db.get_setting(COMPUTER_AUTO_ALLOW) == "1")
+        self.computer_auto.toggled.connect(self._on_computer_auto)
+        self._computer_timer = QTimer(self, interval=2000, timeout=self._sync_computer_auto)
+        self._computer_timer.start()
         self.tree = ToolTree("MCP servers and tools", tag=lambda t: POLICY_TAGS[self.policy_for(t)],
                              tooltip=lambda t: f"{t.description}\n\nPermissions: {POLICY_NAMES[self.policy_for(t)]}\n"
                                                "Right-click: change permissions.")
@@ -170,6 +179,7 @@ class ToolsPanel(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.auto_approve)
         layout.addWidget(self.auto_warning)
+        layout.addWidget(self.computer_auto)
         layout.addWidget(self.split, 1)
         self.refresh_agents()
 
@@ -408,6 +418,8 @@ class ToolsPanel(QWidget):
         policy = self.policy_for(tool)
         if policy == "ask" and is_browser_tool(tool.name) and db.get_setting(BROWSER_AUTO_ALLOW) == "1":
             return "auto"
+        if policy == "ask" and is_computer_tool(tool.name) and db.get_setting(COMPUTER_AUTO_ALLOW) == "1":
+            return "auto"
         return "auto" if policy == "ask" and self.auto_approve.isChecked() else policy
 
     def _on_auto_approve(self, on: bool):
@@ -417,6 +429,22 @@ class ToolsPanel(QWidget):
     def _update_auto_view(self):
         self.auto_warning.setVisible(self.auto_approve.isChecked())
         self.auto_warning.setStyleSheet(f"color: {themes.current().tool_error};")
+        self.computer_auto.setStyleSheet(f"color: {themes.current().tool_error};" if self.computer_auto.isChecked()
+                                         else "")
+
+    def _on_computer_auto(self, on: bool):
+        if (db.get_setting(COMPUTER_AUTO_ALLOW) == "1") != on:
+            db.set_setting(COMPUTER_AUTO_ALLOW, "1" if on else "")
+        self._update_auto_view()
+
+    def _sync_computer_auto(self):
+        """The confirmation window and the agent banner (another process) change the setting too."""
+        on = db.get_setting(COMPUTER_AUTO_ALLOW) == "1"
+        if on != self.computer_auto.isChecked():
+            self.computer_auto.blockSignals(True)
+            self.computer_auto.setChecked(on)
+            self.computer_auto.blockSignals(False)
+            self._update_auto_view()
 
     def _on_tree_toggled(self):
         self._render()

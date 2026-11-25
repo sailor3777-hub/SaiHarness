@@ -34,8 +34,8 @@ VERSION_FILE = "VERSION"
 
 # left out of a backup: logs, caches, temporary work folders, the live database files (a snapshot is taken instead)
 # "browser": the browser window's profile and cache (hundreds of MB, files locked while it runs, logins of this
-# computer); a restored copy starts with a clean browser
-SKIP_NAMES = {"logs", "crash.log", "web_cache", "shell", "browser", DB_NAME, DB_NAME + "-journal", DB_NAME + "-wal",
+# computer); a restored copy starts with a clean browser. "computer": desktop screenshots of computer use
+SKIP_NAMES = {"logs", "crash.log", "web_cache", "shell", "browser", "computer",DB_NAME, DB_NAME + "-journal", DB_NAME + "-wal",
               DB_NAME + "-shm"}
 IMAGES = "images"
 # left out of a deploy package: environments, runtime data, caches, editor and git folders
