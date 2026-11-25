@@ -243,14 +243,20 @@ def short_title(title: str, limit: int = TITLE_MAX) -> str:
     return title if len(title) <= limit else title[:limit - 1] + "…"
 
 
+def chat_label(chat) -> str:
+    """A chat's name for Telegram: "Project / title" for a chat in a project (row key `project`, see db.list_chats)."""
+    project = chat["project"] if "project" in chat.keys() else None
+    return f"{project} / {chat['title']}" if project else chat["title"]
+
+
 def chats_keyboard(chats: list, page: int, active_id: int | None, page_size: int = PAGE_SIZE) -> tuple[str, dict]:
     """The /chat message: text and inline keyboard (chats of one page, page arrows, "New chat").
 
-    chats are rows with id and title, newest first. Button data: chat:<id>, page:<n>, new.
+    chats are rows with id, title and optionally project, newest first. Button data: chat:<id>, page:<n>, new.
     """
     pages = max(1, -(-len(chats) // page_size))
     page = min(max(0, page), pages - 1)
-    rows = [[{"text": ("✓ " if c["id"] == active_id else "") + short_title(c["title"]), "callback_data": f"chat:{c['id']}"}]
+    rows = [[{"text": ("✓ " if c["id"] == active_id else "") + short_title(chat_label(c)), "callback_data": f"chat:{c['id']}"}]
             for c in chats[page * page_size:(page + 1) * page_size]]
     if pages > 1:
         nav = []
@@ -262,7 +268,7 @@ def chats_keyboard(chats: list, page: int, active_id: int | None, page_size: int
         rows.append(nav)
     rows.append([{"text": "➕ New chat", "callback_data": "new"}])
     active = next((c for c in chats if c["id"] == active_id), None)
-    text = f"Active chat: {short_title(active['title'])}\nChoose a chat:" if active else "Choose a chat:"
+    text = f"Active chat: {short_title(chat_label(active))}\nChoose a chat:" if active else "Choose a chat:"
     if not chats:
         text = "There are no chats yet."
     return text, {"inline_keyboard": rows}

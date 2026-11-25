@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
         self.tools_panel.catalog_changed.connect(self._refresh_context_info)
 
         self.chat_list.new_requested.connect(self.new_chat)
+        self.chat_list.new_in_project.connect(self.new_chat)
         self.chat_list.theme_requested.connect(themes.apply)
         self.chat_list.chat_selected.connect(self.open_chat)
         self.chat_list.chat_renamed.connect(self.on_renamed)
@@ -124,13 +125,14 @@ class MainWindow(QMainWindow):
 
     # --- chats ---
 
-    def new_chat(self):
+    def new_chat(self, project_id: int | None = None):
+        """A new chat in the general list, or inside a project."""
         # files and tools chosen before the first chat is created move into it (the draft starts from the
         # default tool set too); otherwise a chat starts with no files and the default tool set
         draft = self.files_panel.selection.copy() if self.chat_id is None else Selection()
         tools = set(self.tools_panel.enabled) if self.chat_id is None else self.tools_panel.default_tool_ids()
         agents = set(self.tools_panel.agents) if self.chat_id is None else set()
-        chat_id = db.create_chat()
+        chat_id = db.create_chat(project_id=project_id if isinstance(project_id, int) else None)
         if not draft.is_empty():
             db.save_chat_context(chat_id, draft.include, draft.exclude)
         if tools:

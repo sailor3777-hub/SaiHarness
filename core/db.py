@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS chats (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -80,6 +85,7 @@ def connect() -> sqlite3.Connection:
     _ensure_column(conn, "model_profiles", "memory_rules", "TEXT NOT NULL DEFAULT ''")  # rules for long-term memory (empty: core.memory.DEFAULT_RULES is used)
     _ensure_column(conn, "model_profiles", "agent_description", "TEXT NOT NULL DEFAULT ''")  # a line for the agents catalog (delegate)
     _ensure_column(conn, "chats", "profile", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "chats", "project_id", "INTEGER REFERENCES projects(id)")  # NULL: the chat is in the general list
     _ensure_column(conn, "messages", "reasoning", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "messages", "tool_calls", "TEXT NOT NULL DEFAULT ''")    # JSON of the calls in the model's reply
     _ensure_column(conn, "messages", "tool_call_id", "TEXT NOT NULL DEFAULT ''")  # for role='tool'
@@ -179,14 +185,71 @@ def is_default_title(title: str) -> bool:
     return title == DEFAULT_CHAT_TITLE or title in LEGACY_CHAT_TITLES
 
 
-def create_chat(title: str = DEFAULT_CHAT_TITLE) -> int:
+def create_chat(title: str = DEFAULT_CHAT_TITLE, project_id: int | None = None) -> int:
     with connect() as conn:
-        return conn.execute("INSERT INTO chats(title) VALUES(?)", (title,)).lastrowid
+        return conn.execute("INSERT INTO chats(title, project_id) VALUES(?,?)", (title, project_id)).lastrowid
+
+
+_CHATS_ORDER = " ORDER BY chats.updated_at DESC, chats.id DESC"
 
 
 def list_chats() -> list[sqlite3.Row]:
+    """All chats, newest first, with the name of their project in `project` (NULL for chats outside projects)."""
     with connect() as conn:
-        return conn.execute("SELECT * FROM chats ORDER BY updated_at DESC, id DESC").fetchall()
+        return conn.execute(
+            "SELECT chats.*, projects.name AS project FROM chats LEFT JOIN projects ON projects.id = chats.project_id"
+            + _CHATS_ORDER
+        ).fetchall()
+
+
+def list_free_chats() -> list[sqlite3.Row]:
+    """Chats outside projects (the "Chats" list), newest first."""
+    with connect() as conn:
+        return conn.execute("SELECT * FROM chats WHERE project_id IS NULL" + _CHATS_ORDER).fetchall()
+
+
+def list_project_chats(project_id: int) -> list[sqlite3.Row]:
+    with connect() as conn:
+        return conn.execute("SELECT * FROM chats WHERE project_id=?" + _CHATS_ORDER, (project_id,)).fetchall()
+
+
+def set_chat_project(chat_id: int, project_id: int | None):
+    with connect() as conn:
+        conn.execute("UPDATE chats SET project_id=? WHERE id=?", (project_id, chat_id))
+
+
+# --- projects: named groups of chats ---
+
+def create_project(name: str) -> int:
+    with connect() as conn:
+        return conn.execute("INSERT INTO projects(name) VALUES(?)", (name,)).lastrowid
+
+
+def list_projects() -> list[sqlite3.Row]:
+    """Projects sorted by name (casefold: SQLite NOCASE does not handle non-Latin letters)."""
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM projects").fetchall()
+    return sorted(rows, key=lambda r: (r["name"].casefold(), r["id"]))
+
+
+def get_project(project_id: int):
+    with connect() as conn:
+        return conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+
+
+def rename_project(project_id: int, name: str):
+    with connect() as conn:
+        conn.execute("UPDATE projects SET name=? WHERE id=?", (name, project_id))
+
+
+def delete_project(project_id: int) -> list[int]:
+    """Deletes the project together with its chats (their messages, files and tools go by cascade).
+    Returns the ids of the deleted chats."""
+    with connect() as conn:
+        ids = [r["id"] for r in conn.execute("SELECT id FROM chats WHERE project_id=?", (project_id,))]
+        conn.execute("DELETE FROM chats WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    return ids
 
 
 def rename_chat(chat_id: int, title: str):
