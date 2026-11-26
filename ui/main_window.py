@@ -20,6 +20,7 @@ from ui.context_panel import ContextPanel
 from ui.permission import PermissionBroker
 from ui.request_dialog import RequestDialog
 from ui.telegram_bridge import TelegramBridge
+from ui.scheduler import Scheduler
 from ui.time_view import TimeView
 from worker import CONTEXT_SAFETY, ChatStreamer, ContextLimitRequest
 
@@ -124,6 +125,11 @@ class MainWindow(QMainWindow):
         self.context.backup_menu.status.connect(self.chat_view.status.setText)
 
         self.telegram = TelegramBridge(self)
+        self.time_view.set_tool_states(self.tools_panel.states)
+        self.tools_panel.catalog_changed.connect(lambda: self.time_view.set_tool_states(self.tools_panel.states))
+        self.selector.profiles_changed.connect(self.time_view.reload_profiles)
+        self.time_view.open_chat_requested.connect(self.show_chat)
+        self.scheduler = Scheduler(self)
         QTimer.singleShot(0, self.context.telegram_panel.autostart_if_set)
 
         # without this a new chat after a restart got the first profile by name, not the one used last
@@ -160,8 +166,10 @@ class MainWindow(QMainWindow):
         self.chat_list.reload(select_id=chat_id)
         self.open_chat(chat_id)
 
-    def open_chat(self, chat_id: int | None):
-        self.chat_list.set_mode(MODE_CHATS)  # opening a chat (a click, New chat, Telegram, a fork) shows it
+    def open_chat(self, chat_id: int | None, show: bool = True):
+        """Load a chat into the dialog; show=False keeps the Time view if it is shown (a scheduled task's run)."""
+        if show:
+            self.chat_list.set_mode(MODE_CHATS)  # opening a chat (a click, New chat, Telegram, a fork) shows it
         self.chat_id = chat_id
         chat = db.get_chat(chat_id) if chat_id is not None else None
         if chat is None:
@@ -182,12 +190,13 @@ class MainWindow(QMainWindow):
         self._refresh_lock()
         self._update_status()
 
-    def show_chat(self, chat_id: int):
-        """Select and open a chat in the window (for a message that came from Telegram)."""
-        self.chat_list.set_mode(MODE_CHATS)  # also when it is already the current chat
+    def show_chat(self, chat_id: int, show: bool = True):
+        """Select and open a chat in the window (a message from Telegram, a scheduled task, a result in the Time view)."""
+        if show:
+            self.chat_list.set_mode(MODE_CHATS)  # also when it is already the current chat
         self.chat_list.reload(select_id=chat_id)
         if chat_id != self.chat_id:
-            self.open_chat(chat_id)
+            self.open_chat(chat_id, show=show)
 
     def _on_selection_changed(self):
         if self.chat_id is not None:
@@ -404,11 +413,13 @@ class MainWindow(QMainWindow):
         policy = self.tools_panel.policy_for(tool)
         return "auto" if policy == "ask" else policy
 
-    def submit(self, text: str, picked: list, telegram: int | None = None) -> str:
+    def submit(self, text: str, picked: list, telegram: int | None = None, scheduled: int | None = None) -> str:
         """Sends a message to the current chat and starts the reply; returns the reason if it was not sent.
 
         telegram: the Telegram chat the message came from: the input field is left alone, confirmations are
-        approved automatically and the reply goes back there (TelegramBridge.finished)."""
+        approved automatically and the reply goes back there (TelegramBridge.finished).
+        scheduled: the id of the scheduled task this run is for: the same, the end goes to Scheduler.finished."""
+        unattended = telegram is not None or scheduled is not None
         if self.stream:
             return "A reply is already in progress"
         profile = self._bound_profile()
@@ -446,12 +457,12 @@ class MainWindow(QMainWindow):
         if chat["profile"] != profile["name"]:
             db.set_chat_profile(self.chat_id, profile["name"])
         message_id = db.add_message(self.chat_id, "user", text, images=images.encode_paths(picked))
-        if telegram is None:
+        if not unattended:
             self.chat_view.input.clear()
             self.chat_view.clear_pending()
         self.chat_view.append_message("user", text, image_paths=picked, message_id=message_id)
 
-        policy = self._telegram_policy if telegram is not None else self.tools_panel.effective_policy
+        policy = self._telegram_policy if unattended else self.tools_panel.effective_policy
         router = ToolRouter(self.tools_panel.router_manager, catalog, policy_for=policy) if catalog else None
         messages = build_messages(
             profile, db.list_messages(self.chat_id), bundle.files, self._tools_text(profile, catalog, agents)
@@ -487,6 +498,7 @@ class MainWindow(QMainWindow):
             "id": self._stream_seq, "chat_id": self.chat_id, "thread": thread,
             "content": "", "reasoning": "", "notice": "", "rounds": 0, "key": key,
             "files": len(bundle.files), "skipped": len(bundle.skipped), "telegram": telegram,
+            "scheduled": scheduled,
         }
         self._threads.add(thread)
         self.chat_view.begin_live()
@@ -664,6 +676,8 @@ class MainWindow(QMainWindow):
                 self.chat_view.append_message("system", note)
         if s.get("telegram") is not None:
             self.telegram.finished(s["telegram"], s["content"], note)
+        if s.get("scheduled") is not None:
+            self.scheduler.finished(s["scheduled"], s["content"], note, stopped)
         self.chat_view.set_busy(False)
         self._update_status()
         self._refresh_context_info()

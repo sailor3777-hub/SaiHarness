@@ -65,6 +65,22 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_date TEXT NOT NULL DEFAULT '',       -- YYYY-MM-DD: a one-off task (used when weekdays is empty)
+    run_time TEXT NOT NULL DEFAULT '00:00:00',
+    weekdays TEXT NOT NULL DEFAULT '',       -- "0,2,4" (Monday = 0): a repeating task
+    profile TEXT NOT NULL DEFAULT '',
+    tools TEXT NOT NULL DEFAULT '[]',        -- JSON list of tool ids
+    prompt TEXT NOT NULL DEFAULT '',
+    telegram INTEGER NOT NULL DEFAULT 0,     -- send the result to Telegram
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'waiting',  -- core.schedule.STATUSES
+    note TEXT NOT NULL DEFAULT '',
+    last_run TEXT NOT NULL DEFAULT '',       -- local time of the last start, ISO
+    last_chat INTEGER,                       -- the chat with the last result
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
 """
 

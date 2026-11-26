@@ -61,10 +61,10 @@ check("the app starts with Chats: the dialog is shown", cl.mode() == MODE_CHATS 
 current = w.chat_id
 w.chat_view.input.setPlainText("draft text")
 click(cl.time_btn)
-check("Time shows the Time stub instead of the dialog", cl.mode() == MODE_TIME and cl.time_btn.isChecked()
+check("Time shows the Time view instead of the dialog", cl.mode() == MODE_TIME and cl.time_btn.isChecked()
       and not cl.chats_btn.isChecked() and w.center.currentWidget() is w.time_view and not w.chat_view.isVisible()
       and w.time_view.isVisible())
-check("the stub says what it is", w.time_view.title.text() == "Time" and w.time_view.stub.text())
+check("the Time view is shown with its title", w.time_view.title.text() == "Time")
 check("the left and right panels stay", cl.isVisible() and w.context.isVisible())
 click(cl.time_btn)
 check("a second click on Time keeps Time", cl.mode() == MODE_TIME and cl.time_btn.isChecked())
