@@ -31,6 +31,8 @@ QTabBar::tab:hover { background-color: #0a2410; }
 QTabBar::tab:selected { background-color: #0f3a1a; color: #66ff8c; }
 QLabel#status { color: #22b347; }
 QLabel#title { font-weight: bold; color: #66ff8c; padding: 4px; }
+QPushButton#modeButton { font-weight: bold; }
+QPushButton#modeButton:checked { background-color: #0f4a1e; color: #b8ffc8; border-color: #33ff66; }
 QScrollBar:vertical { width: 10px; background-color: #030703; }
 QScrollBar::handle:vertical { background: #145c26; min-height: 24px; }
 QScrollBar::handle:vertical:hover { background: #1f8a3a; }

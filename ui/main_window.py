@@ -6,20 +6,21 @@ from contextlib import closing
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QProcess
-from PySide6.QtWidgets import QMainWindow, QSplitter
+from PySide6.QtWidgets import QMainWindow, QSplitter, QStackedWidget
 
 from core import db, diag, imagegen, images, llm, memory, subagent, vision
 from core.agent import hosttools
 from core.context_builder import build_messages, estimate_request_tokens
 from core.files import Selection
 from core.tools import DELEGATE_TOOL, META_TOOLS, Catalog, ToolRouter, describe_call, result_label
-from ui.chat_list import ChatList
+from ui.chat_list import MODE_CHATS, MODE_TIME, ChatList
 from ui.chat_view import ChatView
 from ui import themes
 from ui.context_panel import ContextPanel
 from ui.permission import PermissionBroker
 from ui.request_dialog import RequestDialog
 from ui.telegram_bridge import TelegramBridge
+from ui.time_view import TimeView
 from worker import CONTEXT_SAFETY, ChatStreamer, ContextLimitRequest
 
 TITLE_MAX = 40
@@ -54,14 +55,21 @@ class MainWindow(QMainWindow):
         self.resize(1400, 850)
         self.chat_list = ChatList()
         self.chat_view = ChatView()
+        self.time_view = TimeView()
+        # the middle panel: the dialog or the Time view, by the Chats / Time selector; the dialog only hides,
+        # so the input, the current chat and a running reply stay as they are
+        self.center = QStackedWidget()
+        self.center.addWidget(self.chat_view)
+        self.center.addWidget(self.time_view)
         self.context = ContextPanel(mcp_config, connect_mcp)
         splitter = QSplitter(Qt.Horizontal)
         splitter.addWidget(self.chat_list)
-        splitter.addWidget(self.chat_view)
+        splitter.addWidget(self.center)
         splitter.addWidget(self.context)
         splitter.setChildrenCollapsible(False)  # a panel can be made narrow, but never disappears by accident
         splitter.setHandleWidth(6)
-        for panel in (self.chat_list, self.chat_view, self.context):
+        # the stack's minimum width comes from its pages, so they are made narrow-able too
+        for panel in (self.chat_list, self.center, self.chat_view, self.time_view, self.context):
             panel.setMinimumWidth(PANEL_MIN_WIDTH)
         splitter.setSizes(_saved_sizes() or DEFAULT_SIZES)
         splitter.setStretchFactor(1, 1)
@@ -102,6 +110,7 @@ class MainWindow(QMainWindow):
         self.chat_list.chat_selected.connect(self.open_chat)
         self.chat_list.chat_renamed.connect(self.on_renamed)
         self.chat_list.chat_deleted.connect(self.on_chat_deleted)
+        self.chat_list.mode_changed.connect(self._on_mode_changed)
         self.chat_view.message_submitted.connect(self.on_submit)
         self.chat_view.stop_requested.connect(self.stop_stream)
         self.chat_view.request_view_requested.connect(self.show_request)
@@ -127,6 +136,11 @@ class MainWindow(QMainWindow):
         else:
             self.open_chat(None)
 
+    # --- the middle panel: Chats / Time ---
+
+    def _on_mode_changed(self, mode: str):
+        self.center.setCurrentWidget(self.time_view if mode == MODE_TIME else self.chat_view)
+
     # --- chats ---
 
     def new_chat(self, project_id: int | None = None):
@@ -147,6 +161,7 @@ class MainWindow(QMainWindow):
         self.open_chat(chat_id)
 
     def open_chat(self, chat_id: int | None):
+        self.chat_list.set_mode(MODE_CHATS)  # opening a chat (a click, New chat, Telegram, a fork) shows it
         self.chat_id = chat_id
         chat = db.get_chat(chat_id) if chat_id is not None else None
         if chat is None:
@@ -169,6 +184,7 @@ class MainWindow(QMainWindow):
 
     def show_chat(self, chat_id: int):
         """Select and open a chat in the window (for a message that came from Telegram)."""
+        self.chat_list.set_mode(MODE_CHATS)  # also when it is already the current chat
         self.chat_list.reload(select_id=chat_id)
         if chat_id != self.chat_id:
             self.open_chat(chat_id)

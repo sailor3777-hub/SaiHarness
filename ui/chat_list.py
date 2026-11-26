@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget, QListWidgetItem, QLabel,
     QMenu, QInputDialog, QMessageBox, QComboBox, QSplitter, QTreeWidget, QTreeWidgetItem,
-    QDialog, QDialogButtonBox,
+    QDialog, QDialogButtonBox, QButtonGroup,
 )
 
 from core import about, db
@@ -13,6 +13,7 @@ from ui import themes
 SPLIT_KEY = "chats_split"     # app_settings: heights of the Chats list and the Projects section (JSON list)
 OPEN_KEY = "projects_open"    # app_settings: ids of the expanded projects (JSON list)
 NEW_CHAT_TEXT = "+ New chat"
+MODE_CHATS, MODE_TIME = "chats", "time"  # what the middle panel shows (not saved: the app always starts with Chats)
 
 # what a row of the projects tree is (Qt.UserRole + 1)
 KIND_PROJECT, KIND_CHAT, KIND_NEW = "project", "chat", "new"
@@ -81,12 +82,28 @@ class ChatList(QWidget):
     chat_deleted = Signal(int)
     chat_renamed = Signal(int, str)
     theme_requested = Signal(str)  # key of the theme the user chose
+    mode_changed = Signal(str)     # MODE_CHATS / MODE_TIME: what the middle panel shows
 
     def __init__(self):
         super().__init__()
         layout = QVBoxLayout(self)
-        title = QLabel("Chats")
-        title.setObjectName("title")
+        # the Chats / Time selector: switches the middle panel between the dialog and the Time view
+        self.chats_btn = QPushButton("Chats")
+        self.time_btn = QPushButton("Time")
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        for btn in (self.chats_btn, self.time_btn):
+            btn.setObjectName("modeButton")
+            btn.setCheckable(True)
+            self.mode_group.addButton(btn)
+        self.chats_btn.setToolTip("Show the dialog of the current chat")
+        self.time_btn.setToolTip("Show the Time view")
+        self.chats_btn.setChecked(True)
+        self._mode = MODE_CHATS
+        title = QHBoxLayout()
+        title.addWidget(self.chats_btn)
+        title.addWidget(self.time_btn)
+        title.addStretch(1)
         self.theme_box = QComboBox()
         self.theme_box.setToolTip("Window theme")
         for theme in themes.THEMES.values():
@@ -128,7 +145,7 @@ class ChatList(QWidget):
         self._split_timer.timeout.connect(lambda: db.set_setting(SPLIT_KEY, json.dumps(self.split.sizes())))
         self.split.splitterMoved.connect(lambda *_: self._split_timer.start())
 
-        layout.addWidget(title)
+        layout.addLayout(title)
         layout.addWidget(self.theme_box)
         layout.addWidget(self.new_btn)
         layout.addWidget(self.split, 1)
@@ -140,7 +157,10 @@ class ChatList(QWidget):
         self._current: int | None = None  # the selected chat, in either list
         self._open: set[int] = self._load_open()
 
+        self.chats_btn.clicked.connect(lambda: self.set_mode(MODE_CHATS))
+        self.time_btn.clicked.connect(lambda: self.set_mode(MODE_TIME))
         self.new_btn.clicked.connect(self.new_requested)
+        self.list.itemClicked.connect(lambda _item: self.set_mode(MODE_CHATS))  # also a click on the current chat
         self.new_project_btn.clicked.connect(lambda: self.new_project())  # clicked(bool) must not become the name
         self.theme_box.activated.connect(lambda i: self.theme_requested.emit(self.theme_box.itemData(i)))
         themes.bus.changed.connect(self._sync_theme_box)
@@ -162,6 +182,18 @@ class ChatList(QWidget):
 
     def current_id(self) -> int | None:
         return self._current
+
+    # --- the Chats / Time selector ---
+
+    def mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str):
+        """Check the selector button of mode and tell the window when the mode changes."""
+        (self.time_btn if mode == MODE_TIME else self.chats_btn).setChecked(True)
+        if mode != self._mode:
+            self._mode = mode
+            self.mode_changed.emit(mode)
 
     # --- filling ---
 
@@ -265,6 +297,8 @@ class ChatList(QWidget):
 
     def _on_tree_clicked(self, item, _column):
         kind = item.data(0, KIND_ROLE)
+        if kind == KIND_CHAT:
+            self.set_mode(MODE_CHATS)
         if kind == KIND_PROJECT:
             item.setExpanded(not item.isExpanded())
         elif kind == KIND_NEW:
