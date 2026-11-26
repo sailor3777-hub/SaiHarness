@@ -16,7 +16,14 @@ def state_line(s: dict) -> str:
     parts = [f"Active window: \"{_short(s.get('window') or '(none)')}\""]
     if s.get("cursor"):
         parts.append(f"mouse at ({s['cursor'][0]}, {s['cursor'][1]})")
-    return " · ".join(parts)
+    line = " · ".join(parts)
+    if s.get("elevated"):
+        line += "\n" + ELEVATED_NOTE
+    return line
+
+
+ELEVATED_NOTE = ("WARNING: the active window runs as administrator. Windows blocks this agent's mouse and keyboard "
+                 "input to it: do not try to click or type there, tell the user to do this step themselves.")
 
 
 ELEMENTS_BUDGET = 6_000   # characters of the element list (the router cuts a result to 12,000)

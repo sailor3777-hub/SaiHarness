@@ -41,6 +41,7 @@ SETTLE_MS = 600            # after an action: time for the screen to react befor
 OPEN_SETTLE_MS = 2000      # after starting a program
 TYPE_CHUNK = 16            # characters typed between checks for Pause / the emergency stop
 TYPE_PAUSE = 0.015         # s after every character: the new Notepad loses characters typed faster
+MOVE_CHECKS = 15           # × 10 ms: how long a mouse move may take to show in GetCursorPos
 CORNER = 3                 # px: the mouse this close to the top left corner stops the agent
 HOTKEY_ID = 0x5A1
 HOTKEY_TEXT = "Ctrl+Alt+Esc"
@@ -363,14 +364,27 @@ class ComputerHost:
                 self._sleep(50)
         return px, py
 
+    def _guard(self):
+        """Before any input: Windows silently drops it while an elevated window is in front (UIPI)."""
+        if win.foreground_elevated():
+            raise CommandError(win.ELEVATED_HINT.format(title=win.foreground_title() or "(no title)"))
+
     def _move(self, px: int, py: int):
+        """Moves the mouse and checks it got there: SendInput reports success even when Windows dropped the input."""
         win.send([win.move_event(px, py, win.virtual_screen())])
         self.agent_cursor = (px, py)
+        for _ in range(MOVE_CHECKS):
+            cx, cy = win.cursor_pos()
+            if abs(cx - px) <= 1 and abs(cy - py) <= 1:
+                return
+            self._sleep(10)
+        raise CommandError(win.MOVE_BLOCKED_HINT)
 
     def _state(self) -> dict:
         mon = win.primary_monitor()
         cx, cy = win.cursor_pos()
-        return {"window": win.foreground_title(), "cursor": coords.from_screen(cx, cy, mon), "monitor": list(mon)}
+        return {"window": win.foreground_title(), "cursor": coords.from_screen(cx, cy, mon), "monitor": list(mon),
+                "elevated": win.foreground_elevated()}
 
     # --- commands ---
 
@@ -426,6 +440,7 @@ class ComputerHost:
         button = (button or "left").strip().lower()
         if button not in win.BUTTONS:
             raise CommandError(f"unknown button \"{button}\": left, right or middle")
+        self._guard()
         px, py = self._point(x, y, ref)
         self._move(px, py)
         self._sleep(40)
@@ -437,6 +452,7 @@ class ComputerHost:
         return self._state()
 
     def cmd_move(self, x=None, y=None):
+        self._guard()
         px, py = self._point(x, y)
         self._move(px, py)
         self._act(f"mouse to ({x}, {y})")
@@ -446,6 +462,7 @@ class ComputerHost:
     def cmd_type(self, text: str = "", ref: int = 0, clear: bool = False):
         if not isinstance(text, str) or (text == "" and not clear):
             raise CommandError("text is empty")
+        self._guard()
         if ref:   # the field is clicked first, so the text goes there
             self._move(*self._point(None, None, ref))
             self._sleep(40)
@@ -468,6 +485,7 @@ class ComputerHost:
 
     def cmd_key(self, keys: str = ""):
         events = win.key_events(keys)
+        self._guard()
         win.send(events)
         self._act(f"pressed {keys}")
         self._sleep(SETTLE_MS)
@@ -478,6 +496,7 @@ class ComputerHost:
         if direction not in ("up", "down", "left", "right"):
             raise CommandError("direction is up, down, left or right")
         notches = max(1, min(30, int(amount)))
+        self._guard()
         if ref or (x is not None and y is not None and float(x) >= 0 and float(y) >= 0):
             self._move(*self._point(x, y, ref))
             self._sleep(40)
@@ -492,6 +511,7 @@ class ComputerHost:
 
     def cmd_drag(self, x1=None, y1=None, x2=None, y2=None, button: str = "left"):
         button = (button or "left").strip().lower()
+        self._guard()
         a, b = self._point(x1, y1), self._point(x2, y2)
         virtual = win.virtual_screen()
         self._move(*a)
@@ -512,6 +532,7 @@ class ComputerHost:
         app = (app or "").strip().strip('"')
         if not app:
             raise CommandError("app is empty: a program (notepad, calc, explorer), a file, folder or address")
+        app = win.fix_open_target(app)
         # injected input makes this process the last one the user "used", so Windows lets the new window come forward
         win.send([win.INPUT(type=win.INPUT_KEYBOARD, ki=win.KEYBDINPUT(wVk=0x87, dwFlags=0)),
                   win.INPUT(type=win.INPUT_KEYBOARD, ki=win.KEYBDINPUT(wVk=0x87, dwFlags=win.KEYEVENTF_KEYUP))])

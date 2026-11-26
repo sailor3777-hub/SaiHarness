@@ -223,6 +223,99 @@ def cursor_pos() -> tuple[int, int]:
     return pt.x, pt.y
 
 
+def fix_open_target(app: str) -> str:
+    """Names models give for the Settings app: "settings:" / "settings" / "settings:about" are no Windows scheme (it
+    asks for an app from the Store); the scheme is ms-settings:."""
+    low = app.strip().lower()
+    if low in ("settings", "windows settings", "settings:", "ms-settings"):
+        return "ms-settings:"
+    if low.startswith("settings:"):
+        return "ms-settings:" + app.strip()[len("settings:"):]
+    return app
+
+
+# --- integrity (UIPI) ---
+
+# Windows drops injected input (mouse moves included) while the foreground window belongs to a process of a higher
+# integrity level, and SendInput reports success all the same. So the host checks the level before sending.
+ELEVATED_HINT = ("The active window \"{title}\" belongs to a program running as administrator: Windows blocks mouse "
+                 "and keyboard input from this agent while it is in front, and nothing was done. Do not retry; tell "
+                 "the user to finish this step themselves (or to close that window).")
+MOVE_BLOCKED_HINT = ("The mouse did not move: Windows did not accept the input (a window of a program running as "
+                     "administrator, a UAC prompt or a locked screen is in front). Nothing was clicked or typed. Do "
+                     "not retry; tell the user.")
+
+
+def _integrity_signatures():
+    H = wintypes.HANDLE
+    kernel32.OpenProcess.restype, kernel32.OpenProcess.argtypes = H, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [H]
+    advapi32.OpenProcessToken.argtypes = [H, wintypes.DWORD, ctypes.POINTER(H)]
+    advapi32.GetTokenInformation.argtypes = [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+
+if IS_WINDOWS:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    _integrity_signatures()
+
+
+def process_integrity(pid: int) -> int | None:
+    """The mandatory integrity RID of a process (0x2000 medium, 0x3000 high = elevated, 0x4000 system), None when it
+    cannot be read."""
+    if not IS_WINDOWS or not pid:
+        return None
+    proc = kernel32.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not proc:
+        return None
+    try:
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(proc, 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+            return None
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, 25, None, 0, ctypes.byref(size))   # TokenIntegrityLevel
+            if not size.value:
+                return None
+            buf = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, 25, buf, size, ctypes.byref(size)):
+                return None
+            sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]   # TOKEN_MANDATORY_LABEL.Label.Sid
+            count = advapi32.GetSidSubAuthorityCount(sid)[0]
+            return int(advapi32.GetSidSubAuthority(sid, count - 1)[0]) if count else None
+        finally:
+            kernel32.CloseHandle(token)
+    finally:
+        kernel32.CloseHandle(proc)
+
+
+def window_pid(hwnd) -> int:
+    if not IS_WINDOWS or not hwnd:
+        return 0
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def higher_than_own(level: int | None, own: int | None) -> bool:
+    """True only when both levels are known and the window's is higher (an unknown level is not refused: the cursor
+    check after a move still catches blocked input)."""
+    return level is not None and own is not None and level > own
+
+
+def foreground_elevated() -> bool:
+    """Whether Windows will drop our input because the foreground window's process has a higher integrity level."""
+    if not IS_WINDOWS:
+        return False
+    return higher_than_own(process_integrity(window_pid(user32.GetForegroundWindow())), process_integrity(os.getpid()))
+
+
 def foreground_title() -> str:
     hwnd = user32.GetForegroundWindow()
     if not hwnd:

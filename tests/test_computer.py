@@ -116,6 +116,25 @@ check("action answer: the screenshot line for the agent loop", images.tool_image
 check("action answer: window, mouse and how to give coordinates",
       "Untitled - Notepad" in answer and "(10, 20)" in answer and coords.describe(2560, 1440) in answer)
 check("screen content is marked as not instructions", text.SCREEN_NOTICE in text.screenshot(shot))
+check("no elevation warning for a normal window", text.ELEVATED_NOTE not in text.screenshot(shot))
+check("an elevated active window is reported with the screenshot",
+      text.ELEVATED_NOTE in text.screenshot({**shot, "elevated": True}))
+
+# --- input blocked by Windows (UIPI) ---
+check("higher integrity than ours is refused", win.higher_than_own(0x3000, 0x2000))
+check("same or lower integrity is allowed", not win.higher_than_own(0x2000, 0x2000)
+      and not win.higher_than_own(0x1000, 0x2000) and not win.higher_than_own(0, 0x2000))
+check("an unknown level is not refused", not win.higher_than_own(None, 0x2000) and not win.higher_than_own(0x3000, None))
+own = win.process_integrity(os.getpid())
+check("our own integrity level is read", own in (0x2000, 0x2100, 0x3000, 0x4000), own)
+check("a missing process has no level", win.process_integrity(0) is None)
+check("the elevated hint names the window", "Rename PC" in win.ELEVATED_HINT.format(title="Rename PC"))
+
+# --- computer_open targets ---
+for given, expected in (("settings:", "ms-settings:"), ("Settings", "ms-settings:"), ("settings:about", "ms-settings:about"),
+                        ("ms-settings:about", "ms-settings:about"), ("notepad", "notepad"),
+                        ("C:\\settings\\a.txt", "C:\\settings\\a.txt")):
+    check(f"open target {given!r} -> {expected!r}", win.fix_open_target(given) == expected, win.fix_open_target(given))
 
 # --- UI Automation elements: numbering (pure) and the list for the model ---
 from core.computer import uia  # noqa: E402
