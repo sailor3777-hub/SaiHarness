@@ -23,7 +23,7 @@ from ui.web_panel import WebPanel
 from worker import ModelListRequest
 
 SUMMARY_SYSTEM_MAX = 80
-MAX_STEPS_LIMIT = 100
+MAX_STEPS_LIMIT = 500  # long agent tasks (browser, desktop) take 50+ rounds
 PROFILE_DIR_SETTING = "profile_io_dir"  # app_settings: the folder of the last profile export/import
 PROFILE_FILTER = f"SaiHarness profile (*{profile_io.SUFFIX});;JSON (*.json);;All files (*)"
 

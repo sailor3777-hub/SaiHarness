@@ -38,7 +38,7 @@ def wait(cond, timeout=40.0):
 from ui.main_window import MainWindow
 w = MainWindow(mcp_config=tmp / "mcp.json"); ctx = w.context; b = ctx.builder; sel = ctx.model_selector; tp = w.tools_panel; v = w.chat_view
 wait(lambda: tp.states and not tp.connect_req.busy, 40)
-check("the \"Tool steps\" field: 16 by default, range 1–100", b.max_steps.value() == 16 and b.max_steps.minimum() == 1 and b.max_steps.maximum() == 100)
+check("the \"Tool steps\" field: 16 by default, range 1–500", b.max_steps.value() == 16 and b.max_steps.minimum() == 1 and b.max_steps.maximum() == 500)
 check("there is a hint about the cost of steps", "context" in b.max_steps.toolTip())
 c = ctx.connections; c.name.setText("lm"); c.url.setText("127.0.0.1:1"); c.save_btn.click(); wait(lambda: not b.models_req.busy)
 b.name.setText("steps2"); b.base_model.setCurrentText("fake"); b.max_steps.setValue(2); b.save_btn.click()
@@ -46,7 +46,7 @@ check("saving from Builder", db.get_profile("steps2")["max_steps"] == 2)
 check("the profile summary shows the steps", "Tool steps: 2" in sel.summary.text(), sel.summary.text())
 b.max_steps.setValue(99); b.name.setText("x"); sel.profile.setCurrentText("steps2"); sel.edit_btn.click()
 check("\"Edit\" loads the value into Builder", b.max_steps.value() == 2 and b.name.text() == "steps2")
-b.max_steps.setValue(100); b.save_btn.click(); check("the 100 boundary is saved", db.get_profile("steps2")["max_steps"] == 100)
+b.max_steps.setValue(500); b.save_btn.click(); check("the 500 boundary is saved", db.get_profile("steps2")["max_steps"] == 500)
 b.max_steps.setValue(2); b.save_btn.click()
 
 # ---- the limit from the profile reaches the loop ----
