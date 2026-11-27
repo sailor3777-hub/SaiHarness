@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
         self.limit_req.succeeded.connect(self._on_limit)
         self.limit_req.failed.connect(self._on_limit_failed)
         self.files_panel.selection_changed.connect(self._on_selection_changed)
+        self.files_panel.usage_changed.connect(self.chat_view.meter.set_usage)
         self.tools_panel = self.context.tools_panel
         self.tools_panel.main_profile = self._current_profile
         self.broker = PermissionBroker(self)

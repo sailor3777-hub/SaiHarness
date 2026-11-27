@@ -31,6 +31,7 @@ class FilesPanel(QWidget):
     """Root folders, a file tree with checkboxes and the context size estimate."""
 
     selection_changed = Signal()
+    usage_changed = Signal(int, object)  # whole request estimate, the loaded model's context (None if unknown)
 
     def __init__(self):
         super().__init__()
@@ -377,3 +378,4 @@ class FilesPanel(QWidget):
             lines.append(f"Estimate corrected from the server's measurements (×{scale:.2f}).")
         self.info.setText("\n".join(lines))
         self.info.setStyleSheet(f"color: {color};")
+        self.usage_changed.emit(tokens, limit[0] if limit and limit[0] else None)

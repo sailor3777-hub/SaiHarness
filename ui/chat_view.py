@@ -16,6 +16,7 @@ from core.richtext import render_markdown
 from core.vision import IMAGE_EXTENSIONS
 from core.tools import describe_call
 from ui import themes
+from ui.context_meter import ContextMeter
 
 ROLE_LABELS = {"user": "You", "assistant": "Model", "system": "System"}
 TOOL_RESULT_PREVIEW = 600  # how many characters of a tool result to show in the chat
@@ -152,7 +153,12 @@ class ChatView(QWidget):
         row.addWidget(self.stop_btn)
         row.addWidget(self.send_btn)
         layout.addLayout(header)
-        layout.addWidget(self.history, 1)
+        self.meter = ContextMeter()  # context fill, between the history's scroll bar and the panel divider
+        history_row = QHBoxLayout()
+        history_row.setSpacing(3)
+        history_row.addWidget(self.history, 1)
+        history_row.addWidget(self.meter)
+        layout.addLayout(history_row, 1)
         layout.addWidget(self.preview)
         layout.addWidget(self.input)
         layout.addLayout(row)
