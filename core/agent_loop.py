@@ -22,6 +22,13 @@ NO_VISION_NOTE = ("\n(This model cannot see images, so the screenshot is not sho
 
 LIMIT_NUDGE = ("You have used up the tool call limit and cannot call tools any more. "
                "Reply to the user in plain text: what has been done and what is still left to do.")
+# A model that announces an action ("Let me check the file:") and then stops without calling a tool or going on.
+# The loop answers such a stop with an automatic "go on" (a hidden user message, not saved in the chat), at most
+# COLON_NUDGES times per reply; the text before and after the nudge becomes one answer.
+COLON_NUDGES = 3
+COLON_NUDGE = ("Your last message ended with a colon, but nothing followed. Continue right now: do what you "
+               "announced (call the tool or write the text you promised). Do not repeat what you already wrote.")
+COLON_NOTICE = "The reply stopped after \":\", the model was nudged to continue"
 STUCK_NUDGE = ("The tool {tool} returned the same error several times in a row, so tools are now disabled. "
                "Reply to the user in plain text: what worked, what did not, and why.")
 
@@ -32,6 +39,24 @@ def _fmt(n: int) -> str:
 
 def _skip(*_args):
     pass
+
+
+def stopped_at_colon(content: str, reasoning: str) -> bool:
+    """The reply ends with a colon: the model announced something and stopped. With empty content the reasoning
+    counts (Qwen 3.5 may stream its whole answer as reasoning)."""
+    text = (content.strip() or reasoning.strip())
+    if text.endswith("```"):  # a code block at the end is a finished answer, whatever its last line is
+        return False
+    text = text.rstrip("*_` \n")  # "**Plan:**" ends with a colon too
+    return text.endswith((":", "："))
+
+
+def _join(head: str, tail: str) -> str:
+    if not head:
+        return tail
+    if not tail:
+        return head
+    return head + "\n\n" + tail.lstrip("\n")
 
 
 class AgentLoop:
@@ -143,9 +168,12 @@ class AgentLoop:
         messages = list(messages)
         use_tools = bool(self.tools and self.router)
         stuck = None
+        nudges = 0
+        carry_content = carry_reasoning = ""  # the text before a colon nudge: shown and saved with what follows
         for _step in range(self.max_steps):
             self.content = self.reasoning = ""
             calls = blocks = None
+            cut = False
             for kind, payload in self._request(messages, self.tools if use_tools else None):
                 if self.cancel.is_set():
                     return False
@@ -159,6 +187,8 @@ class AgentLoop:
                     self.content += payload
                 elif kind == "reasoning":
                     self.reasoning += payload
+                elif kind == "notice" and payload == llm.LENGTH_NOTICE:
+                    cut = True
                 self.on_delta(kind, payload)
             if self.cancel.is_set():
                 return False
@@ -168,6 +198,24 @@ class AgentLoop:
                     # Qwen 3.5 answering without thinking: no </think>, so LM Studio streams the whole answer,
                     # call included, as reasoning (and does not parse the call there); without this the reply stops
                     self.reasoning, calls = parse_text_tool_calls(self.reasoning)
+            if not calls and not blocks and not cut and nudges < COLON_NUDGES \
+                    and stopped_at_colon(self.content, self.reasoning):
+                nudges += 1
+                said = self.content.strip() or self.reasoning.strip()
+                messages.append({"role": "assistant", "content": said})
+                messages.append({"role": "user", "content": COLON_NUDGE})
+                carry_content = _join(carry_content, self.content.strip())
+                carry_reasoning = _join(carry_reasoning, self.reasoning.strip())
+                self.on_delta("notice", COLON_NOTICE)
+                if self.content.strip():  # the continuation goes on below on the screen
+                    self.on_delta("content", "\n\n")
+                elif self.reasoning.strip():
+                    self.on_delta("reasoning", "\n\n")
+                continue
+            round_content = self.content  # this round's own text, for the request inside this reply
+            self.content = _join(carry_content, self.content)
+            self.reasoning = _join(carry_reasoning, self.reasoning)
+            carry_content = carry_reasoning = ""
             if not calls or not use_tools:
                 return True
             api_calls = [
@@ -186,7 +234,7 @@ class AgentLoop:
             if self.cancel.is_set():
                 return False  # the round is not finished: calls without results are not saved
             shot = self._last_screenshot(results)
-            assistant = {"role": "assistant", "content": self.content, "tool_calls": api_calls}
+            assistant = {"role": "assistant", "content": round_content, "tool_calls": api_calls}
             if blocks:
                 assistant[llm.PROVIDER_BLOCKS] = blocks
             messages.append(assistant)
@@ -217,4 +265,7 @@ class AgentLoop:
                 self.reasoning += payload
             if kind in ("content", "reasoning", "notice"):
                 self.on_delta(kind, payload)
+        # a colon nudge on the last step: its text is still on the screen, so it stays in the answer too
+        self.content = _join(carry_content, self.content)
+        self.reasoning = _join(carry_reasoning, self.reasoning)
         return not self.cancel.is_set()
