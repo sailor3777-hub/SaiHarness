@@ -1,6 +1,7 @@
 import json
 import threading
 import uuid
+from pathlib import Path
 from typing import Iterator
 
 import httpx
@@ -57,6 +58,8 @@ def get_context_info(base_url: str, api_key: str, model: str) -> tuple[int | Non
         r = httpx.get(
             f"{root}/api/v0/models", headers=_headers(api_key), timeout=4.0, trust_env=False
         )
+        if r.status_code in (404, 405):  # not LM Studio: Unsloth Studio, llama-server, vLLM...
+            return _openai_context_info(root, api_key, model)
         r.raise_for_status()
         for m in r.json().get("data", []):
             if isinstance(m, dict) and m.get("id") == model:
@@ -64,6 +67,51 @@ def get_context_info(base_url: str, api_key: str, model: str) -> tuple[int | Non
                 if m.get("state") == "loaded" and m.get("loaded_context_length"):
                     return int(m["loaded_context_length"]), True, maximum
                 return None, False, maximum
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        pass
+    return None, False, None
+
+
+def _positive_int(value) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+
+def _openai_context_info(root: str, api_key: str, model: str) -> tuple[int | None, bool, int | None]:
+    """The context of a server without LM Studio's API. Unsloth Studio puts the loaded context into /v1/models
+    (`context_length`, `loaded`; its `max_context_length` is something else, 8192 with a 262144 context), vLLM
+    has `max_model_len` there, llama-server (Unsloth runs one too) gives the slot context as `n_ctx` in /props."""
+    headers = _headers(api_key)
+    listed = False
+    try:
+        r = httpx.get(f"{root}/v1/models", headers=headers, timeout=2.0, trust_env=False)
+        r.raise_for_status()
+        for m in r.json().get("data", []):
+            if not isinstance(m, dict) or m.get("id") != model:
+                continue
+            listed = True
+            status = m.get("status")
+            state = status.get("value") if isinstance(status, dict) else m.get("state")
+            maximum = _positive_int(m.get("native_context_length"))
+            if m.get("loaded") is False or state in ("unloaded", "not-loaded"):
+                return None, False, maximum
+            limit = _positive_int(m.get("context_length")) or _positive_int(m.get("max_model_len"))
+            if limit:
+                return limit, True, maximum or limit
+            break
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return None, False, None
+    try:
+        r = httpx.get(f"{root}/props", headers=headers, timeout=2.0, trust_env=False)
+        r.raise_for_status()
+        props = r.json()
+        names = {props.get("model_alias"), Path(str(props.get("model_path") or "")).name}
+        if not listed and model not in names:
+            return None, False, None
+        settings = props.get("default_generation_settings")
+        n_ctx = _positive_int(settings.get("n_ctx") if isinstance(settings, dict) else None) \
+            or _positive_int(props.get("n_ctx"))
+        if n_ctx:
+            return n_ctx, True, None
     except (httpx.HTTPError, ValueError, AttributeError, TypeError):
         pass
     return None, False, None
