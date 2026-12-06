@@ -108,6 +108,7 @@ def connect() -> sqlite3.Connection:
     _ensure_column(conn, "messages", "tool_name", "TEXT NOT NULL DEFAULT ''")     # for role='tool'
     _ensure_column(conn, "messages", "images", "TEXT NOT NULL DEFAULT ''")        # JSON list of paths of attached images
     _ensure_column(conn, "messages", "agent_log", "TEXT NOT NULL DEFAULT ''")     # role='tool' of delegate: JSON of the subagent's work (not sent to the model)
+    _ensure_column(conn, "messages", "compact_keep", "INTEGER NOT NULL DEFAULT 0")  # role='compact': rows right before it still sent as they are
     return conn
 
 
@@ -306,6 +307,24 @@ def add_messages(chat_id: int, messages: list[dict]) -> list[int]:
     return ids
 
 
+def add_compaction(chat_id: int, summary: str, keep: int, last_id: int | None) -> int | None:
+    """Saves a compaction row (role 'compact', see core.context_builder.split_history) at the end of the chat, but only
+    if the chat's last message is still last_id: keep counts rows from the end, so a message that arrived meanwhile
+    would shift it. Returns the new row's id, or None when the chat changed or is gone."""
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM chats WHERE id=?", (chat_id,)).fetchone() is None:
+            return None
+        row = conn.execute("SELECT MAX(id) AS id FROM messages WHERE chat_id=?", (chat_id,)).fetchone()
+        if row["id"] != last_id:
+            return None
+        new_id = conn.execute(
+            "INSERT INTO messages(chat_id, role, content, compact_keep) VALUES(?,?,?,?)",
+            (chat_id, "compact", summary, keep),
+        ).lastrowid
+        conn.execute("UPDATE chats SET updated_at=datetime('now') WHERE id=?", (chat_id,))
+    return new_id
+
+
 def load_chat_tools(chat_id: int) -> set[str]:
     """ids of the tools ("server.name") enabled in the chat."""
     with connect() as conn:
@@ -376,7 +395,7 @@ def get_message(message_id: int):
 # --- time machine: going back to a user message ---
 
 FORK_PREFIX = "Fork "
-_MESSAGE_COLUMNS = "role, content, created_at, reasoning, tool_calls, tool_call_id, tool_name, images, agent_log"
+_MESSAGE_COLUMNS = "role, content, created_at, reasoning, tool_calls, tool_call_id, tool_name, images, agent_log, compact_keep"
 
 
 def rewind_chat(chat_id: int, message_id: int) -> int:

@@ -250,6 +250,44 @@ class ChatStreamer(QThread):
                 self.failed.emit(self.stream_id, f"Error: {e}")
 
 
+class CompactThread(QThread):
+    """Writes the summary of a chat compaction (core.compact.summarize) in the background; Stop cancels it."""
+
+    progress = Signal(int, str)        # chat_id, status text
+    succeeded = Signal(int, object)    # chat_id, the summary (str)
+    failed = Signal(int, str)          # chat_id, error text ("" = cancelled)
+
+    def __init__(self, chat_id: int, plan, base_url: str, api_key: str, model: str, temperature: float,
+                 max_tokens: int, context_limit: int | None = None, scale: float = 1.0):
+        super().__init__()
+        self.chat_id, self.plan = chat_id, plan
+        self._args = (base_url, api_key, model, temperature, max_tokens)
+        self._limit, self._scale = context_limit, scale
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
+
+    def run(self):
+        from core import compact
+        cid = self.chat_id
+        try:
+            summary = compact.summarize(self.plan, *self._args, context_limit=self._limit, scale=self._scale,
+                                        cancel=self._cancel, progress=lambda text: self.progress.emit(cid, text))
+        except llm.LLMError as e:
+            if not self._cancel.is_set():
+                self.failed.emit(cid, str(e))
+            return
+        except Exception as e:  # the thread must not die silently
+            if not self._cancel.is_set():
+                self.failed.emit(cid, f"Error: {e}")
+            return
+        if summary is None or self._cancel.is_set():
+            self.failed.emit(cid, "")
+        else:
+            self.succeeded.emit(cid, summary)
+
+
 class TelegramService(QObject):
     """The Telegram bot's network side: a polling thread (getUpdates) and a sending thread with a queue.
 

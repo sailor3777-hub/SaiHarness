@@ -173,6 +173,9 @@ class TelegramBridge(QObject):
 
     def ask(self, tg: int, text: str, image: bytes | None):
         """A message for the model: into the active chat (a new one if there is none), as if typed in the window."""
+        if self.w.compaction is not None:
+            self.say(tg, "Busy: a chat is being compacted. Try again in a moment.")
+            return
         s = self.w.stream
         if s:
             chat = db.get_chat(s["chat_id"])

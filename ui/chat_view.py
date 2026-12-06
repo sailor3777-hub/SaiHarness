@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import imagegen, images, markers, subagent
+from core.context_builder import COMPACT_ROLE
 from core.richtext import render_markdown
 from core.vision import IMAGE_EXTENSIONS
 from core.tools import describe_call
@@ -30,6 +31,7 @@ IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;All files (*)"
 AGENT_LOG_HREF = "agentlog:"  # link under a delegate result: opens the subagent's work (followed by the block index)
 TIME_MACHINE_HREF = "timemachine:"  # clock under a user message: return / fork from it (followed by the message id)
 TIME_MACHINE_ICON = "🕒"
+SUMMARY_HREF = "compactsummary:"  # link on a compaction line: opens the summary (followed by the block index)
 
 
 def _image_files(mime) -> list[str]:
@@ -102,6 +104,7 @@ class ChatView(QWidget):
     browser_requested = Signal()
     rewind_requested = Signal(int)  # message id: return the chat to this user message
     fork_requested = Signal(int)    # message id: copy the chat up to this user message into a new one
+    compact_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -117,6 +120,10 @@ class ChatView(QWidget):
         layout = QVBoxLayout(self)
         self.title = _ElidedLabel("Dialog")  # a long chat title is cut with "…", it does not widen the dialog panel
         self.title.setObjectName("title")
+        self.compact_btn = QPushButton("Compact")
+        self.compact_btn.setToolTip("Summarize the older part of this chat with the chat's model: the model then gets "
+                                    "the summary and the last messages instead of the whole history. "
+                                    "The messages stay visible here.")
         self.show_reasoning = QCheckBox("Reasoning")
         self.show_reasoning.setChecked(True)
         self.request_btn = QPushButton("Request")
@@ -125,6 +132,7 @@ class ChatView(QWidget):
         self.browser_btn.setToolTip("Open the browser window (the same browser the agent uses with the browser tools)")
         header = QHBoxLayout()
         header.addWidget(self.title, 1)
+        header.addWidget(self.compact_btn)
         header.addWidget(self.show_reasoning)
         header.addWidget(self.request_btn)
         header.addWidget(self.browser_btn)
@@ -183,6 +191,7 @@ class ChatView(QWidget):
         self.attach_btn.clicked.connect(self._choose_files)
         self.stop_btn.clicked.connect(self.stop_requested)
         self.request_btn.clicked.connect(self.request_view_requested)
+        self.compact_btn.clicked.connect(self.compact_requested)
         self.browser_btn.clicked.connect(self.browser_requested)
         self.show_reasoning.toggled.connect(lambda _on: self._render())
 
@@ -202,6 +211,8 @@ class ChatView(QWidget):
                 self._show_agent_log(anchor[len(AGENT_LOG_HREF):])
             elif anchor.startswith(TIME_MACHINE_HREF):
                 self._show_time_machine(anchor[len(TIME_MACHINE_HREF):])
+            elif anchor.startswith(SUMMARY_HREF):
+                self._show_summary(anchor[len(SUMMARY_HREF):])
         return super().eventFilter(obj, event)
 
     def _show_agent_log(self, index: str):
@@ -211,10 +222,21 @@ class ChatView(QWidget):
         except (ValueError, IndexError):
             return
         text = subagent.render_log(raw)
-        if not text:
+        if text:
+            self._markdown_dialog("Agent's work", text)
+
+    def _show_summary(self, index: str):
+        """The summary of a compaction (the "Summary…" link on its line)."""
+        try:
+            block = self._blocks[int(index)]
+        except (ValueError, IndexError):
             return
+        if block["role"] == COMPACT_ROLE:
+            self._markdown_dialog("Chat summary", block["content"])
+
+    def _markdown_dialog(self, title: str, text: str):
         dialog = QDialog(self)
-        dialog.setWindowTitle("Agent's work")
+        dialog.setWindowTitle(title)
         dialog.resize(760, 560)
         layout = QVBoxLayout(dialog)
         view = QTextBrowser()
@@ -322,6 +344,7 @@ class ChatView(QWidget):
 
     def set_busy(self, busy: bool):
         self.send_btn.setEnabled(not busy)
+        self.compact_btn.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
 
     def set_status(self, text: str):
@@ -348,6 +371,7 @@ class ChatView(QWidget):
             "role": m["role"], "content": m["content"], "reasoning": get("reasoning"), "live": False,
             "tool_calls": json.loads(calls) if calls else [], "tool_name": get("tool_name"),
             "images": images.decode_paths(get("images")), "agent_log": get("agent_log"), "id": get("id") or None,
+            "compact_keep": get("compact_keep") or 0,
         }
 
     def append_message(self, role: str, content: str, reasoning: str = "", image_paths=None, message_id=None):
@@ -408,6 +432,8 @@ class ChatView(QWidget):
                          "Agent's work…</a></p>")
             return html
         th = themes.current()
+        if b["role"] == COMPACT_ROLE:
+            return self._compact_html(b, index)
         color = {"user": th.user, "assistant": th.assistant}.get(b["role"], th.system)
         label = ROLE_LABELS.get(b["role"], b["role"])
         out = [f'<p style="margin-bottom:0"><b style="color:{color}">{escape(label)}</b></p>']
@@ -430,6 +456,17 @@ class ChatView(QWidget):
             out.append(f'<p style="margin-top:0"><a href="{TIME_MACHINE_HREF}{b["id"]}" '
                        f'style="color:{th.reasoning}; text-decoration:none">{TIME_MACHINE_ICON}</a></p>')
         return "".join(out)
+
+    @staticmethod
+    def _compact_html(b: dict, index: int) -> str:
+        """The compaction line: from here on the model gets the summary instead of the messages above it."""
+        th = themes.current()
+        keep = int(b.get("compact_keep") or 0)
+        kept = f", except the last {keep} message{'s' if keep != 1 else ''}," if keep else ""
+        link = (f' <a href="{SUMMARY_HREF}{index}" style="color:{th.tool}">Summary…</a>' if index >= 0 else "")
+        return (f'<p style="color:{th.system}"><b>━━ Chat compacted ━━</b><br>'
+                f'<i style="color:{th.reasoning}">The messages above{escape(kept)} now reach the model only as a '
+                f"summary.</i>{link}</p>")
 
     @staticmethod
     def _images_html(paths: list[str], width: int = THUMB_WIDTH) -> str:

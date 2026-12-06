@@ -54,7 +54,7 @@ class Scheduler(QObject):
             elif schedule.is_missed(task, now):  # e.g. the computer slept through it
                 schedule.set_status(task.id, schedule.MISSED, "not started in time")
                 changed = True
-        if self.queue and not self.w.stream:
+        if self.queue and not self.w.busy:
             self.run(self.queue.pop(0), now)
             changed = True
         if changed or self.w.center.currentWidget() is self.w.time_view and now.second == 0:

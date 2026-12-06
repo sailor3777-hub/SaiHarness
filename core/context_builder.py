@@ -39,10 +39,35 @@ def _field(row, key: str) -> str:
         return ""
 
 
-def history_messages(history) -> list[dict]:
-    """Chat history in OpenAI format, including tool calls and their results."""
-    out = []
+COMPACT_ROLE = "compact"  # a messages row holding the summary of the chat before it (core/compact.py)
+SUMMARY_INTRO = ("Summary of the earlier part of this conversation (the messages it covers are no longer sent; "
+                 "treat it as what you and the user already said and did):")
+
+
+def split_history(history) -> tuple[str, list]:
+    """(summary, rows the model still gets). Without a compaction: ("", every row but compaction rows).
+
+    The last compaction row C holds the summary and in compact_keep how many rows (not counting compaction rows)
+    right before it stay as they are; everything before them is covered by the summary. Rows after C are all sent.
+    Counting rows instead of storing ids keeps this right in a fork, which copies the rows with new ids."""
     history = list(history)
+    last = max((i for i, m in enumerate(history) if m["role"] == COMPACT_ROLE), default=None)
+    if last is None:
+        return "", history
+    before = [m for m in history[:last] if m["role"] != COMPACT_ROLE]
+    try:
+        keep = max(0, int(history[last]["compact_keep"] or 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        keep = 0
+    kept = before[len(before) - keep:] if keep else []
+    return history[last]["content"], kept + [m for m in history[last + 1:] if m["role"] != COMPACT_ROLE]
+
+
+def history_messages(history) -> list[dict]:
+    """Chat history in OpenAI format, including tool calls and their results (only the rows after the last
+    compaction: the summary itself goes into the system message, see build_messages)."""
+    out = []
+    history = [m for m in history if m["role"] != COMPACT_ROLE]
     with_images = [i for i, m in enumerate(history) if m["role"] == "user" and images.decode_paths(_field(m, "images"))]
     recent = set(with_images[-images.HISTORY_IMAGE_MESSAGES:])  # old images are not sent again: they are expensive
     for i, m in enumerate(history):
@@ -75,8 +100,10 @@ def build_messages(profile, history, files: list[tuple[str, str]] | None = None,
 
     The system prompt, memory, tool catalog and files go in one system message, ordered from
     the most stable to the most changeable so that the server's prompt cache lasts longer. Reasoning
-    from earlier replies is not sent back: model templates drop it anyway.
+    from earlier replies is not sent back: model templates drop it anyway. After a compaction the summary goes
+    into the system message too (not as a user message: some chat templates require strictly alternating roles).
     """
+    summary, history = split_history(history)
     parts = []
     system = profile["system_prompt"].strip()
     memory = profile["memory"].strip()
@@ -86,6 +113,8 @@ def build_messages(profile, history, files: list[tuple[str, str]] | None = None,
         parts.append(f"Memory:\n{memory}")
     if catalog_text:
         parts.append(catalog_text)
+    if summary.strip():
+        parts.append(f"{SUMMARY_INTRO}\n\n{summary.strip()}")
     if files:
         parts.append(format_files(files))
     messages = [{"role": "system", "content": "\n\n".join(parts)}] if parts else []

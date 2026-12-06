@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import QMainWindow, QSplitter, QStackedWidget
 
-from core import db, diag, imagegen, images, llm, memory, subagent, vision
+from core import compact, db, diag, imagegen, images, llm, memory, subagent, vision
 from core.agent import hosttools
 from core.context_builder import build_messages, estimate_request_tokens
 from core.files import Selection
@@ -22,7 +22,7 @@ from ui.request_dialog import RequestDialog
 from ui.telegram_bridge import TelegramBridge
 from ui.scheduler import Scheduler
 from ui.time_view import TimeView
-from worker import CONTEXT_SAFETY, ChatStreamer, ContextLimitRequest
+from worker import CONTEXT_SAFETY, ChatStreamer, CompactThread, ContextLimitRequest
 
 TITLE_MAX = 40
 SCALE_MIN, SCALE_MAX = 0.6, 2.0   # the range within which the server's measurements may correct our token estimate
@@ -84,6 +84,8 @@ class MainWindow(QMainWindow):
 
         self.chat_id: int | None = None
         self.stream: dict | None = None  # active generation: id, chat_id, thread, content, reasoning
+        self.compaction: CompactThread | None = None  # a running chat compaction (one at a time, never with a reply)
+        self._compact_threads: set[CompactThread] = set()
         self._stream_seq = 0
         self._threads: set[ChatStreamer] = set()
         self.last_requests: dict[int, dict] = {}  # chat_id -> the last request sent (in memory only)
@@ -119,6 +121,7 @@ class MainWindow(QMainWindow):
         self.chat_view.browser_requested.connect(self.open_browser)
         self.chat_view.rewind_requested.connect(self.rewind_to)
         self.chat_view.fork_requested.connect(self.fork_from)
+        self.chat_view.compact_requested.connect(self.compact_chat)
         self.selector.user_changed.connect(self._remember_choice)
         self.selector.profiles_changed.connect(self._refresh_lock)
 
@@ -317,6 +320,9 @@ class MainWindow(QMainWindow):
         if self.stream and self.stream["chat_id"] == self.chat_id:
             self.chat_view.set_status("Stop the reply first")
             return
+        if self.compaction and self.compaction.chat_id == self.chat_id:
+            self.chat_view.set_status("Wait for the compaction to finish or stop it")
+            return
         m = self._time_machine_message(message_id)
         if m is None:
             return
@@ -346,6 +352,8 @@ class MainWindow(QMainWindow):
             self.chat_view.set_title(title)
 
     def on_chat_deleted(self, chat_id: int):
+        if self.compaction and self.compaction.chat_id == chat_id:
+            self._end_compaction()
         if self.stream and self.stream["chat_id"] == chat_id:
             self._cancel_stream()
             self.stream = None
@@ -384,6 +392,12 @@ class MainWindow(QMainWindow):
         self._refresh_context_info()
 
     def _update_status(self):
+        if self.compaction:
+            if self.compaction.chat_id != self.chat_id:
+                self.chat_view.set_status("Another chat is being compacted…")
+            else:
+                self.chat_view.set_status("Compacting the chat…")
+            return
         if self.stream:
             if self.stream["chat_id"] != self.chat_id:
                 self.chat_view.set_status("A reply is in progress in another chat…")
@@ -423,6 +437,8 @@ class MainWindow(QMainWindow):
         unattended = telegram is not None or scheduled is not None
         if self.stream:
             return "A reply is already in progress"
+        if self.compaction:
+            return self._refuse("A chat is being compacted: wait for it or press Stop")
         profile = self._bound_profile()
         if profile is None:
             name = self.selector.profile.currentText()
@@ -637,8 +653,91 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(3000, lambda: self.chat_view.set_status("") if not self.stream else None)
 
     def stop_stream(self):
+        if self.compaction:
+            self._end_compaction("Compaction stopped")
+            return
         if self.stream:
             self._finish(self.stream["id"], stopped=True)
+
+    # --- compaction ---
+
+    @property
+    def busy(self) -> bool:
+        """A reply or a compaction is running (one at a time)."""
+        return bool(self.stream or self.compaction)
+
+    def compact_chat(self):
+        """The Compact button: the chat's model summarizes everything but the last turns (core/compact.py)."""
+        if self.stream:
+            self.chat_view.set_status("Wait for the reply to finish or stop it")
+            return
+        if self.compaction or self.chat_id is None:
+            return
+        p = compact.plan(db.list_messages(self.chat_id))
+        if p is None:
+            self.chat_view.set_status("Nothing to compact yet")
+            return
+        profile = self._current_profile()
+        if profile is None:
+            self.chat_view.set_status("Choose a model on the Model tab")
+            return
+        conn = db.get_connection(profile["connection"]) if profile["connection"] else None
+        if conn is None:
+            self.chat_view.set_status(f"Profile \"{profile['name']}\" has no connection. Choose one in Model Builder.")
+            return
+        key = (conn["url"], profile["base_model"])
+        thread = CompactThread(self.chat_id, p, conn["url"], conn["api_key"], profile["base_model"],
+                               profile["temperature"], profile["max_tokens"],
+                               context_limit=self._known_limit(conn, profile), scale=self._scale.get(key, 1.0))
+        thread.progress.connect(self._on_compact_progress)
+        thread.succeeded.connect(lambda cid, summary, t=thread: self._on_compacted(t, cid, summary))
+        thread.failed.connect(lambda cid, message, t=thread: self._on_compact_failed(t, cid, message))
+        thread.finished.connect(self._reap_compactions)
+        self._reap_compactions()
+        self.compaction = thread
+        self._compact_threads.add(thread)
+        self.chat_view.set_busy(True)
+        self._update_status()
+        diag.note(f"[compact] chat {self.chat_id}: {len(p.rows)} rows to summarize, keep {p.keep}")
+        thread.start()
+
+    def _reap_compactions(self):
+        self._compact_threads = {t for t in self._compact_threads if not t.isFinished()}
+
+    def _on_compact_progress(self, chat_id: int, text: str):
+        if self.compaction and self.compaction.chat_id == chat_id == self.chat_id:
+            self.chat_view.set_status(text)
+
+    def _end_compaction(self, status: str = ""):
+        """Stops the running compaction (its late result is ignored) and gives the controls back."""
+        thread, self.compaction = self.compaction, None
+        if thread is not None:
+            thread.cancel()
+        self.chat_view.set_busy(False)
+        self._update_status()
+        if status:
+            self.chat_view.set_status(status)
+
+    def _on_compact_failed(self, thread: CompactThread, _chat_id: int, message: str):
+        if thread is not self.compaction:  # stopped already, or an old run
+            return
+        self._end_compaction(f"Compaction failed: {message}" if message else "Compaction stopped")
+
+    def _on_compacted(self, thread: CompactThread, chat_id: int, summary: str):
+        if thread is not self.compaction:  # stopped already, or an old run
+            return
+        new_id = db.add_compaction(chat_id, summary, thread.plan.keep, thread.plan.last_id)
+        self._end_compaction()
+        if new_id is None:
+            self.chat_view.set_status("The chat changed while compacting: nothing was saved, press Compact again")
+            return
+        diag.note(f"[compact] chat {chat_id}: summary {len(summary)} chars saved")
+        self._last_usage.pop(chat_id, None)  # the server's count was for the old, longer request
+        if chat_id == self.chat_id:
+            self.chat_view.set_messages(db.list_messages(chat_id))
+            self._refresh_context_info()
+            self.chat_view.set_status("Chat compacted: the model now gets the summary and the last messages")
+        self.chat_list.reload()
 
     def _cancel_stream(self):
         if self.stream:
@@ -704,6 +803,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._cancel_stream()
+        if self.compaction:
+            self.compaction.cancel()
+        for t in list(self._compact_threads):
+            t.wait(3000)
         for t in list(self._threads):
             if not t.wait(3000):
                 t.terminate()
