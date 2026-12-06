@@ -31,6 +31,12 @@ COLON_NUDGE = ("Your last message ended with a colon, but nothing followed. Cont
 COLON_NOTICE = "The reply stopped after \":\", the model was nudged to continue"
 STUCK_NUDGE = ("The tool {tool} returned the same error several times in a row, so tools are now disabled. "
                "Reply to the user in plain text: what worked, what did not, and why.")
+REPEAT_NUDGE = ("You kept making the same {tool} call with the same arguments and kept getting the same result, "
+                "so tools are now disabled. Reply to the user in plain text: what you found, what works, what does "
+                "not, and what is still unclear.")
+STEP_TEXT = 300    # characters of the model's text per step in the live step log (data/steps.log)
+STEP_ARGS = 400    # characters of a call's arguments
+STEP_RESULT = 300  # characters of a call's result
 
 
 def _fmt(n: int) -> str:
@@ -170,7 +176,7 @@ class AgentLoop:
         stuck = None
         nudges = 0
         carry_content = carry_reasoning = ""  # the text before a colon nudge: shown and saved with what follows
-        for _step in range(self.max_steps):
+        for step_no in range(1, self.max_steps + 1):
             self.content = self.reasoning = ""
             calls = blocks = None
             cut = False
@@ -217,6 +223,7 @@ class AgentLoop:
             self.reasoning = _join(carry_reasoning, self.reasoning)
             carry_content = carry_reasoning = ""
             if not calls or not use_tools:
+                diag.step(self.log_tag, f"#{step_no} answer: {diag.one_line(self.content or self.reasoning, STEP_TEXT)}")
                 return True
             api_calls = [
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
@@ -233,6 +240,12 @@ class AgentLoop:
                 })
             if self.cancel.is_set():
                 return False  # the round is not finished: calls without results are not saved
+            said = round_content.strip() or self.reasoning.strip()
+            if said:
+                diag.step(self.log_tag, f"#{step_no} says: {diag.one_line(said, STEP_TEXT)}")
+            for c, r in zip(calls, results):
+                diag.step(self.log_tag, f"#{step_no} {c['name']} {diag.one_line(c['arguments'], STEP_ARGS)}"
+                                        f" -> {diag.one_line(r['content'], STEP_RESULT)}")
             shot = self._last_screenshot(results)
             assistant = {"role": "assistant", "content": round_content, "tool_calls": api_calls}
             if blocks:
@@ -249,12 +262,18 @@ class AgentLoop:
         # with nothing, so the model is asked to sum up without tools. This message does not go into the chat history.
         # (Context overflow is caught by _request: it stops the reply with a clear error before any request
         # that would not fit.)
-        if stuck:
+        if stuck and getattr(self.router, "stuck_why", "") == "repeat":
+            self.on_delta("notice", f"The model keeps repeating the same {stuck} call, continuing without tools")
+            messages.append({"role": "user", "content": REPEAT_NUDGE.format(tool=stuck)})
+            diag.step(self.log_tag, f"STOPPED: the same {stuck} call kept giving the same result; asking for a summary")
+        elif stuck:
             self.on_delta("notice", f"Tool {stuck} keeps returning the same error, continuing without tools")
             messages.append({"role": "user", "content": STUCK_NUDGE.format(tool=stuck)})
+            diag.step(self.log_tag, f"STOPPED: {stuck} kept returning the same error; asking for a summary")
         else:
             self.on_delta("notice", f"Reached the tool step limit ({self.max_steps})")
             messages.append({"role": "user", "content": LIMIT_NUDGE})
+            diag.step(self.log_tag, f"STOPPED: the step limit ({self.max_steps}) is reached; asking for a summary")
         self.content = self.reasoning = ""
         for kind, payload in self._request(messages, None):
             if self.cancel.is_set():

@@ -1,4 +1,8 @@
-"""Diagnostics: a log of crashes and unhandled errors in data/crash.log.
+"""Diagnostics: a log of crashes and unhandled errors in data/crash.log, and the live step log data/steps.log.
+
+steps.log is written while a reply runs: every tool call of the chat model and of subagents (tool, arguments,
+start of the result) and the start of the model's text, one line each, so the course of a long agent run can be
+followed (Get-Content data\\steps.log -Wait -Tail 20) before its log reaches the chat.
 
 If the app closed silently (a crash at the Qt/C++ level), the log has a faulthandler trace.
 A start writes "=== start <time> pid=N", a normal exit "=== exit <time> pid=N". The process id is needed
@@ -24,12 +28,35 @@ KEEP_TAIL_BYTES = 256 * 1024
 _START = re.compile(r"^=== start (\S+)(?: pid=(\d+))?")
 _CLOSE = re.compile(r"^=== (?:exit|lost) (\S+)(?: pid=(\d+))?")
 
+STEPS_NAME = "steps.log"
+MAX_STEPS_BYTES = 2 * 1024 * 1024   # beyond this size the step log is truncated at startup
+KEEP_STEPS_BYTES = 1024 * 1024
+
 _log = None
+_steps = None
+_steps_lock = threading.Lock()
 
 
 def _write(text: str):
     if _log is not None:
         _log.write(text if text.endswith("\n") else text + "\n")
+
+
+def one_line(text, limit: int) -> str:
+    """Text for a log line: line breaks shown as ⏎, cut to limit characters."""
+    text = " ⏎ ".join(part.strip() for part in str(text).strip().splitlines() if part.strip())
+    return text if len(text) <= limit else text[:limit] + f"… (+{len(text) - limit})"
+
+
+def step(tag: str, text: str):
+    """A line in the live step log (if diagnostics are installed). Threads of the chat and subagents write here."""
+    if _steps is None:
+        return
+    try:
+        with _steps_lock:
+            _steps.write(f"[{_now()}] {tag}: {text}\n")
+    except (OSError, ValueError):  # diagnostics must not break a reply
+        pass
 
 
 def _now() -> str:
@@ -109,12 +136,12 @@ def unclean_runs(text: str) -> list[tuple[int, str]]:
     return list(open_runs.items())
 
 
-def _rotate(path: Path):
+def _rotate(path: Path, max_bytes: int = MAX_LOG_BYTES, keep: int = KEEP_TAIL_BYTES):
     """A log that is too large is truncated to its tail (starting at a whole line)."""
     try:
-        if path.stat().st_size <= MAX_LOG_BYTES:
+        if path.stat().st_size <= max_bytes:
             return
-        data = path.read_bytes()[-KEEP_TAIL_BYTES:]
+        data = path.read_bytes()[-keep:]
         data = data[data.find(b"\n") + 1:]
         path.write_bytes(data)
     except OSError:
@@ -122,9 +149,13 @@ def _rotate(path: Path):
 
 
 def install(path: Path):
-    global _log
+    global _log, _steps
     path.parent.mkdir(parents=True, exist_ok=True)
     _rotate(path)
+    steps_path = path.parent / STEPS_NAME
+    _rotate(steps_path, MAX_STEPS_BYTES, KEEP_STEPS_BYTES)
+    _steps = open(steps_path, "a", encoding="utf-8", buffering=1)
+    _steps.write(f"=== start {_now()} pid={os.getpid()}\n")
     previous = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
     _log = open(path, "a", encoding="utf-8", buffering=1)
     pid = os.getpid()

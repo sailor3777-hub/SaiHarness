@@ -5,6 +5,7 @@ call result, that is, at the end of the dialog: the start of the request with th
 and the server's prompt cache is not invalidated.
 """
 import difflib
+import hashlib
 import json
 import re
 from typing import Callable
@@ -18,6 +19,11 @@ from core.mcp_manager import ToolInfo
 MAX_RESULT_CHARS = 12_000
 REPEAT_ERROR_BLOCK = 3   # after this many identical errors in a row the tool is no longer called in this reply
 REPEAT_ERROR_KEY = 160   # "the same" error is recognized by the start of its text
+# A model loop without errors: the same call (tool + arguments) giving the same result again and again
+# (a 35B model rewrote and reran one test script 37 times in 20 minutes). Counted per reply, not only in a row,
+# because such loops often alternate two calls (write the file, run it).
+REPEAT_CALL_HINT = 2     # from this identical result on, the result tells the model it is repeating itself
+REPEAT_CALL_BLOCK = 4    # this identical call is not run any more in this reply; the agent loop asks for a summary
 TOOL_TIMEOUTS = {"toolbox.vision_describe": 660.0, "toolbox.shell_run": 90.0, "toolbox.image_generate": 960.0, "toolbox.pdf_write": 120.0}  # longer than the general call limit: the vision model and ComfyUI take minutes, shell_run waits up to shell.WAIT (45 s) before leaving the command in the background, plus a margin
 # browser actions wait for the page (up to 30 s), then take a screenshot; the window may also have to start first
 TOOL_TIMEOUTS.update({f"toolbox.browser_{name}": 120.0 for name in ("open", "click", "type", "key", "scroll", "nav", "wait")})
@@ -365,7 +371,9 @@ class ToolRouter:
         self.manager, self.catalog, self.policy_for = manager, catalog, policy_for
         self.confirm, self.call_timeout = confirm, call_timeout
         self.stuck: str | None = None  # tool whose call was blocked because of a repeating error: the agent loop stops on it
+        self.stuck_why = ""  # "error": the same error again and again; "repeat": the same call with the same result
         self._errors: dict[str, tuple[str, int]] = {}  # tool -> (start of the last error text, how many times in a row)
+        self._repeats: dict[str, tuple[str, int]] = {}  # tool + arguments -> (digest of the last result, identical results)
         # delegate(agent, task) -> (text, is_error): set only for the main chat, so a subagent cannot delegate further
         self.delegate: Callable[[str, str], tuple[str, bool]] | None = None
 
@@ -446,8 +454,13 @@ class ToolRouter:
         blocked = self._blocked(tool.id, tool.id)
         if blocked:
             return blocked
+        call_key = tool.id + " " + json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+        blocked = self._blocked_repeat(call_key, tool.id)
+        if blocked:
+            return blocked
         text, is_error = self.manager.call(tool.server, tool.name, arguments, max(self.call_timeout, _tool_timeout(tool)))
-        return self._finish(tool.id, tool.id, text, is_error)
+        result = self._finish(tool.id, tool.id, text, is_error)
+        return result if is_error else self._count_repeat(call_key, tool.id, result)
 
     def _delegate(self, agent, task) -> str:
         if self.delegate is None:
@@ -468,11 +481,33 @@ class ToolRouter:
         """The refusal text if this call already returned the same error too many times in a row."""
         last = self._errors.get(key)
         if last and last[1] >= REPEAT_ERROR_BLOCK - 1:
-            self.stuck = what
+            self.stuck, self.stuck_why = what, "error"
             return (ERROR_PREFIX + f"{what} was not called: it has already returned the same error {last[1]} times "
                     f"in a row ({last[0]}). Do not call it again: tell the user what went wrong and why, "
                     "and carry on without this tool.")
         return ""
+
+    def _blocked_repeat(self, call_key: str, what: str) -> str:
+        """The refusal text if this exact call already gave the same result too many times in this reply."""
+        last = self._repeats.get(call_key)
+        if last and last[1] >= REPEAT_CALL_BLOCK - 1:
+            self.stuck, self.stuck_why = what, "repeat"
+            return (ERROR_PREFIX + f"{what} was not called: you have already made exactly this call (same arguments) "
+                    f"{last[1]} times and got exactly the same result every time. Repeating it changes nothing. "
+                    "Stop: tell the user what you found and what is still unclear.")
+        return ""
+
+    def _count_repeat(self, call_key: str, what: str, result: str) -> str:
+        """Counts identical results of an identical successful call; from the second one on, says so in the result."""
+        digest = hashlib.sha1(str(result).encode("utf-8", "replace")).hexdigest()
+        last = self._repeats.get(call_key)
+        count = last[1] + 1 if last and last[0] == digest else 1
+        self._repeats[call_key] = (digest, count)
+        if count < REPEAT_CALL_HINT:
+            return result
+        return WithLog(f"{result}\n[Note: you have now made exactly this {what} call with the same arguments {count} "
+                       "times and got exactly the same result each time. Doing it again will not change anything: use "
+                       "this result, try a different approach, or answer the user.]", getattr(result, "agent_log", ""))
 
     def _finish(self, key: str, what: str, text: str, is_error: bool) -> str:
         """Truncation and error counting of a result. A subagent's log (WithLog) stays attached to the text."""
