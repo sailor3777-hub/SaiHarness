@@ -9,7 +9,7 @@ from pathlib import Path
 from core import diag, images, llm
 from core.context_builder import estimate_request_tokens
 from core.db import DEFAULT_MAX_STEPS
-from core.tools import parse_text_tool_calls
+from core.tools import history_arguments, parse_text_tool_calls
 
 CONTEXT_SAFETY = 1.15  # margin for token estimate error (on average it underestimates code by 15-20%)
 KEEP_SCREENSHOTS = 2   # browser / desktop screenshots kept as pictures in the request; older ones become a short note
@@ -226,7 +226,8 @@ class AgentLoop:
                 diag.step(self.log_tag, f"#{step_no} answer: {diag.one_line(self.content or self.reasoning, STEP_TEXT)}")
                 return True
             api_calls = [
-                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                {"id": c["id"], "type": "function",
+                 "function": {"name": c["name"], "arguments": history_arguments(c["arguments"])}}
                 for c in calls
             ]
             results = []

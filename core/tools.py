@@ -190,6 +190,32 @@ def _param_value(text: str):
     return text if isinstance(value, str) and not text.startswith('"') else value
 
 
+def history_arguments(arguments) -> str:
+    """The arguments of a call as they may be sent back in the history: a JSON object as text.
+
+    A reply cut off by the token limit can end inside a call (an unterminated string); the router answers it
+    with an error, but llama-server parses the calls in the history and rejects the whole request (500), so every
+    later message of the chat failed. Such arguments go back as "{}"; the tool result still says what was wrong."""
+    if isinstance(arguments, dict):
+        return json.dumps(arguments, ensure_ascii=False)
+    try:
+        value = json.loads(arguments or "")
+    except (TypeError, ValueError):
+        return "{}"
+    return arguments if isinstance(value, dict) else "{}"
+
+
+def safe_history_calls(calls: list) -> list:
+    """api tool_calls with arguments made safe by history_arguments (the list is copied, not changed)."""
+    out = []
+    for c in calls or []:
+        fn = c.get("function") if isinstance(c, dict) else None
+        if isinstance(fn, dict):
+            c = dict(c, function=dict(fn, arguments=history_arguments(fn.get("arguments"))))
+        out.append(c)
+    return out
+
+
 def parse_text_tool_calls(content: str) -> tuple[str, list[dict]]:
     """Tool calls the model wrote as text instead of a real call (LM Studio did not recognize them).
 

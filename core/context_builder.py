@@ -4,6 +4,7 @@ import os
 
 from core import images
 from core.files import estimate_tokens
+from core.tools import safe_history_calls
 
 
 def format_files(files: list[tuple[str, str]]) -> str:
@@ -86,7 +87,7 @@ def history_messages(history) -> list[dict]:
         elif role == "assistant":
             calls = _field(m, "tool_calls")
             if calls:
-                out.append({"role": "assistant", "content": content, "tool_calls": json.loads(calls)})
+                out.append({"role": "assistant", "content": content, "tool_calls": safe_history_calls(json.loads(calls))})
             elif content:
                 out.append({"role": "assistant", "content": content})
         elif role == "tool":
