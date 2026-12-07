@@ -1,0 +1,87 @@
+/* Carbon: the dark theme on black carbon fiber, brushed aluminium buttons; a pressed button lights up blue
+   ({UI_DIR} is replaced with the ui folder by Theme.qss; the blue flash after release is ui/press_flash.py) */
+* {
+    background-color: transparent;
+    color: #ffffff;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 14px;
+}
+*:disabled { color: #6a6a6a; }
+/* carbon is drawn only by the windows, everything in between is transparent, so the weave runs without seams */
+QMainWindow, QDialog, QMessageBox, QMenu, QComboBoxPrivateContainer {
+    background-color: #101011;
+    background-image: url("{UI_DIR}/carbon.png");
+}
+QSplitter::handle { background-color: #3a3a3e; width: 1px; }
+QListWidget, QTextEdit, QPlainTextEdit, QTextBrowser, QTreeWidget, QTreeView, QListView, QTableView,
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit {
+    background-color: #050505;
+    border: 1px solid #3a3a3e;
+    selection-background-color: #1d4f6e;
+}
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QListWidget:focus, QTreeWidget:focus { border: 1px solid #5a6a78; }
+QComboBox QAbstractItemView { background-color: #050505; border: 1px solid #5a6a78; selection-background-color: #1d4f6e; }
+QListWidget::item { padding: 6px; }
+QListWidget::item:hover, QTreeWidget::item:hover { background-color: #141619; }
+QListWidget::item:selected, QTreeWidget::item:selected { background-color: #16232d; color: #4fc3ff; }
+
+/* brushed aluminium: a vertical gradient with streaks laid over it */
+QPushButton, QToolButton {
+    color: #16181a;
+    border: 1px solid #5c6066;
+    border-top-color: #f2f4f6;
+    border-bottom-color: #3c3f44;
+    border-radius: 3px;
+    padding: 6px 12px;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #eef0f2, stop:0.45 #c9cdd2, stop:0.55 #b9bdc3, stop:1 #9ea3a9);
+    background-image: url("{UI_DIR}/brushed.png");
+}
+QToolButton { padding: 4px 8px; }
+QTabBar QToolButton { padding: 0px; border-radius: 0px; }
+QPushButton:hover, QToolButton:hover {
+    border-color: #7a7f86;
+    border-top-color: #ffffff;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #fafbfc, stop:0.45 #d8dce0, stop:0.55 #c8ccd1, stop:1 #aeb3b9);
+}
+/* pressed and the short flash after release: blue text and frame */
+QPushButton:pressed, QToolButton:pressed, QPushButton[flash="true"], QToolButton[flash="true"] {
+    color: #0077c8;
+    border: 1px solid #2ab0ff;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #a9aeb4, stop:0.5 #c3c7cc, stop:1 #e2e5e8);
+}
+QPushButton:disabled, QToolButton:disabled {
+    color: #a9adb2;
+    border-color: #3c3f44;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #6a6e73, stop:1 #4c5054);
+}
+QPushButton#modeButton { font-weight: bold; }
+QPushButton#modeButton:checked {
+    color: #0a5f9a;
+    border: 1px solid #2ab0ff;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #b0b5bb, stop:0.5 #cdd1d6, stop:1 #e6e9ec);
+}
+QPushButton#modeButton[flash="true"] { color: #0077c8; }
+
+QTabWidget::pane { border: 1px solid #3a3a3e; }
+QTabBar::tab { padding: 6px 8px; border: 1px solid #3a3a3e; background-color: #0a0a0b; color: #c8c8c8; }
+QTabBar::tab:hover { background-color: #17191c; }
+QTabBar::tab:selected { background-color: #16232d; color: #4fc3ff; border-bottom: 2px solid #2ab0ff; }
+QLabel#status { color: #8a8a8a; }
+QLabel#title { font-weight: bold; color: #b8bcc2; padding: 4px; }
+QScrollBar:vertical { width: 10px; background-color: #050505; }
+QScrollBar::handle:vertical { background: #3a3d42; min-height: 24px; }
+QScrollBar::handle:vertical:hover { background: #5a5e64; }
+QScrollBar:horizontal { height: 10px; background-color: #050505; }
+QScrollBar::handle:horizontal { background: #3a3d42; min-width: 24px; }
+QScrollBar::handle:horizontal:hover { background: #5a5e64; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
+QToolTip { background-color: #101011; color: #ffffff; border: 1px solid #5a6a78; }
+QMenu { border: 1px solid #3a3a3e; }
+QMenu::item { padding: 5px 18px; }
+QMenu::item:selected { background-color: #16232d; color: #4fc3ff; }

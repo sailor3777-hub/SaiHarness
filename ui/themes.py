@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from core import db
+from ui import press_flash
 
 SETTING_KEY = "theme"
 UI_DIR = Path(__file__).parent
@@ -36,9 +37,11 @@ class Theme:
     link: str
     table_head: str
     quote: str
+    press_flash: bool = False  # a pressed button lights up blue for a moment (ui/press_flash.py)
 
     def qss(self) -> str:
-        return (UI_DIR / self.qss_file).read_text(encoding="utf-8")
+        # url() in QSS is relative to the current folder, not to the file: textures get the absolute ui path
+        return (UI_DIR / self.qss_file).read_text(encoding="utf-8").replace("{UI_DIR}", UI_DIR.as_posix())
 
     def richtext_css(self) -> str:
         """Styles for QTextDocument.setDefaultStyleSheet: Qt understands only simple tag selectors."""
@@ -76,7 +79,15 @@ MATRIX = Theme(
     dim="#2f6b3f", normal="#22b347", warn="#ccff33", over="#ff5555",
     code_bg="#061208", code_fg="#b8ffc8", inline_code="#ccff66", link="#66ffcc", table_head="#0f3a1a", quote="#22b347",
 )
-THEMES = {t.key: t for t in (DARK, LIGHT, DIABLO, MATRIX)}
+# Carbon: the dark theme on carbon fiber with brushed aluminium buttons and an icy blue accent
+CARBON = Theme(
+    "carbon", "Carbon", "theme_carbon.qss",
+    user="#6ec6ff", assistant="#81c995", system="#aaaaaa", reasoning="#8a8a8a", tool="#d7ba7d", tool_error="#ff6b6b",
+    dim="#666666", normal="#8a8a8a", warn="#ffd54a", over="#ff6b6b",
+    code_bg="#0e0f10", code_fg="#e6e6e6", inline_code="#9fd8ff", link="#4fc3ff", table_head="#1a1d20", quote="#aaaaaa",
+    press_flash=True,
+)
+THEMES = {t.key: t for t in (DARK, LIGHT, DIABLO, MATRIX, CARBON)}
 DEFAULT_KEY = DARK.key
 
 
@@ -103,6 +114,7 @@ def apply(key: str, save: bool = True) -> Theme:
     _current = THEMES.get(key, DARK)
     app = QApplication.instance()
     if app is not None:
+        press_flash.install(app, lambda: _current.press_flash)
         app.setStyleSheet(_current.qss())
     if save:
         db.set_setting(SETTING_KEY, _current.key)
