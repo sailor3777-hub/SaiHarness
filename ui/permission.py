@@ -36,13 +36,22 @@ ARG_LABELS = {  # readable argument labels for the confirmation window
                                 "amount": "Wheel notches"},
     "toolbox.computer_drag": {"x1": "From X", "y1": "From Y", "x2": "To X", "y2": "To Y"},
     "toolbox.computer_open": {"app": "Program / file / address"},
+    "toolbox.ssh_connect": {"host": "Host", "user": "User", "port": "Port"},
+    "toolbox.ssh_run": {"command": "Command (bash)", "session": "Session", "cwd": "Folder"},
+    "toolbox.ssh_stop": {"run_id": "Command number"},
+    "toolbox.ssh_write": {"path": "Remote file", "content": "Text", "session": "Session", "overwrite": "Replace existing",
+                          "append": "Add to the end"},
+    "toolbox.ssh_upload": {"local_path": "From (this computer)", "remote_path": "To (server)", "session": "Session",
+                           "overwrite": "Replace existing"},
+    "toolbox.ssh_download": {"remote_path": "From (server)", "local_path": "To (this computer)", "session": "Session",
+                             "overwrite": "Replace existing"},
 }
 COMPUTER_WARNING = ("The agent will use the real mouse and keyboard of this computer: it can open any program, type "
                     "anywhere, delete files and send messages. Stop it with Ctrl+Alt+Esc or by moving the mouse to "
                     "the top left corner of the screen.")
 COMPUTER_AUTO_TEXT = ("Auto Allow computer use: ALL the agent's mouse and keyboard actions run without asking, until "
                       "you turn it off (on the agent banner or the Tools tab). Use only while you watch the screen.")
-FULL_ARGUMENTS = {("toolbox.shell_run", "command")}  # the command is shown in full: its tail must not hide behind "…"
+FULL_ARGUMENTS = {("toolbox.shell_run", "command"), ("toolbox.ssh_run", "command")}  # the command is shown in full: its tail must not hide behind "…"
 
 
 def _wrap(text: str) -> str:
@@ -73,6 +82,7 @@ class PermissionBroker(QObject):
     """A bridge between the worker thread and the window: the thread asks to confirm a call and waits for the user's answer."""
 
     asked = Signal(int, str, str)  # request id, tool, arguments to show
+    ssh_asked = Signal(int, dict)  # request id, what core.ssh.gate wants to show
 
     def __init__(self, parent_widget=None, timeout: float = 300.0):
         super().__init__(parent_widget)
@@ -82,8 +92,10 @@ class PermissionBroker(QObject):
         self._pending: dict[int, list] = {}  # id -> [Event, answer]
         self.browser_box: QMessageBox | None = None  # the open browser confirmation (tests answer it)
         self.computer_box: QMessageBox | None = None  # the open computer-use confirmation (tests answer it)
+        self.ssh_dialog = None  # the open SSH connection window (tests answer it)
         self._lock = threading.Lock()
         self.asked.connect(self._on_asked)
+        self.ssh_asked.connect(self._on_ssh_asked)
 
     def ask(self, tool_id: str, arguments: dict, cancel: threading.Event | None = None, who: str = "") -> bool:
         """From the worker thread: True if the user allowed it. Cancelling generation or a timeout means refusal.
@@ -102,6 +114,40 @@ class PermissionBroker(QObject):
         with self._lock:
             answer = self._pending.pop(rid, [None, False])[1]
         return bool(answer) and event.is_set()
+
+    def ask_ssh(self, info: dict, cancel: threading.Event | None = None) -> dict | None:
+        """From the worker thread: the SSH connection window (host key, password). The answer, or None if cancelled."""
+        rid = next(self._ids)
+        event = threading.Event()
+        with self._lock:
+            self._pending[rid] = [event, None]
+        self.ssh_asked.emit(rid, info)
+        waited = 0.0
+        while not event.wait(0.2):
+            waited += 0.2
+            if (cancel is not None and cancel.is_set()) or waited >= self._timeout:
+                break
+        with self._lock:
+            answer = self._pending.pop(rid, [None, None])[1]
+        return answer if event.is_set() else None
+
+    def _on_ssh_asked(self, rid: int, info: dict):
+        from ui.ssh_panel import SshConnectDialog
+        answer = None
+        try:
+            dialog = SshConnectDialog(info, self._parent_widget)
+            self.ssh_dialog = dialog
+            try:
+                if dialog.exec() == SshConnectDialog.Accepted:
+                    answer = dialog.answer()
+            finally:
+                self.ssh_dialog = None
+        finally:
+            with self._lock:
+                entry = self._pending.get(rid)
+                if entry is not None:
+                    entry[1] = answer
+                    entry[0].set()
 
     def _on_asked(self, rid: int, tool_id: str, text: str):
         """In the main thread: shows the question and passes the answer to the waiting thread."""

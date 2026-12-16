@@ -178,9 +178,11 @@ class Jobs:
             return None
 
 
-def render(job: Job, offset: int = 0, limit: int = CHUNK_CHARS, tool: str = "shell_output") -> tuple[str, bool]:
+def render(job, offset: int = 0, limit: int = CHUNK_CHARS, tool: str = "shell_output",
+           stop_tool: str = "shell_stop") -> tuple[str, bool]:
     """The reply for shell_run / shell_output: a status line, a chunk of the output from ``offset`` and a hint
-    saying how to continue. Returns (text, is_error); only an offset past the end is an error."""
+    saying how to continue. Returns (text, is_error); only an offset past the end is an error.
+    job: a Job here or a core.ssh.SshJob (same fields; its ``place`` says where it runs instead of "folder <cwd>")."""
     snap = job.snapshot()
     text, state = snap["text"], snap["state"]
     if state == "running":
@@ -190,8 +192,9 @@ def render(job: Job, offset: int = 0, limit: int = CHUNK_CHARS, tool: str = "she
     elif state == "timeout":
         status = f"TIMEOUT: the command was killed after {job.lifetime:g} s"
     else:
-        status = "stopped by shell_stop"
-    header = f"[{status}; folder {job.cwd}; run_id={job.id}]\n"
+        status = f"stopped by {stop_tool}"
+    place = getattr(job, "place", "") or f"folder {job.cwd}"
+    header = f"[{status}; {place}; run_id={job.id}]\n"
     start = max(0, int(offset))
     if start > len(text):
         return f"offset {start} is past the end of the output (it has {len(text)} characters)", True
@@ -202,7 +205,7 @@ def render(job: Job, offset: int = 0, limit: int = CHUNK_CHARS, tool: str = "she
                 f"{tool} with run_id={job.id}, offset={end}]")
     elif state == "running":
         tail = (f"\n[still running: to follow it use {tool} with run_id={job.id}, offset={end}; "
-                f"to stop it use shell_stop with run_id={job.id}]")
+                f"to stop it use {stop_tool} with run_id={job.id}]")
     else:
         tail = f"\n[shown from character {start} to the end, {len(text)} in total]" if start else ""
     if chunk:

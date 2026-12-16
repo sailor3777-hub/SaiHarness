@@ -29,7 +29,10 @@ TOOL_TIMEOUTS = {"toolbox.vision_describe": 660.0, "toolbox.shell_run": 90.0, "t
 TOOL_TIMEOUTS.update({f"toolbox.browser_{name}": 120.0 for name in ("open", "click", "type", "key", "scroll", "nav", "wait")})
 # computer actions: the host may have to start, long text is typed in chunks, computer_wait waits up to 30 s
 TOOL_TIMEOUTS.update({f"toolbox.computer_{name}": 90.0 for name in ("click", "type", "key", "scroll", "drag", "open", "wait")})
-CATALOG_MAX_LISTED = 50   # with more tools the catalog is not listed, search only (the toolbox alone has 45)
+# SSH: connecting may take a TCP + banner + login timeout of 15 s each; ssh_run waits up to ssh.WAIT (45 s); transfers take long
+TOOL_TIMEOUTS.update({"toolbox.ssh_connect": 90.0, "toolbox.ssh_run": 90.0, "toolbox.ssh_read": 120.0,
+                      "toolbox.ssh_write": 120.0, "toolbox.ssh_upload": 900.0, "toolbox.ssh_download": 900.0})
+CATALOG_MAX_LISTED = 60   # with more tools the catalog is not listed, search only (the toolbox alone has 55)
 DESCRIPTION_MAX = 110     # description length in a catalog line
 FIND_LIMIT = 6
 
@@ -82,6 +85,8 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "Computer": ("computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_scroll",
                  "computer_drag", "computer_open", "computer_wait"),
     "Shell": ("shell_run", "shell_output", "shell_stop"),
+    "SSH": ("ssh_hosts", "ssh_connect", "ssh_run", "ssh_output", "ssh_stop", "ssh_read", "ssh_write", "ssh_upload",
+            "ssh_download", "ssh_close"),
     "Office documents": ("docx_write", "xlsx_write", "pdf_write", "pptx_write"),
     "Images": ("vision_describe", "image_generate"),
     "Weather": ("get_weather",),
@@ -402,6 +407,9 @@ class ToolRouter:
         self._repeats: dict[str, tuple[str, int]] = {}  # tool + arguments -> (digest of the last result, identical results)
         # delegate(agent, task) -> (text, is_error): set only for the main chat, so a subagent cannot delegate further
         self.delegate: Callable[[str, str], tuple[str, bool]] | None = None
+        # before_call(tool, arguments) -> (refusal, refusal is an error, confirmed): the app's own step before a call
+        # (ssh_connect: host key and password window). A refusal is the result; confirmed skips the "ask" window.
+        self.before_call: Callable[[ToolInfo, dict], tuple[str, bool, bool]] | None = None
 
     # --- entry ---
 
@@ -475,7 +483,15 @@ class ToolRouter:
         policy = self.policy_for(tool)
         if policy == "deny":
             return ERROR_PREFIX + f"calling {tool.id} is blocked in the user's settings."
-        if policy == "ask" and not (self.confirm and self.confirm(tool.id, arguments)):
+        confirmed = False
+        if self.before_call is not None:
+            blocked = self._blocked(tool.id, tool.id)  # a gate that keeps failing is not asked again
+            if blocked:
+                return blocked
+            refusal, refusal_is_error, confirmed = self.before_call(tool, arguments)
+            if refusal:
+                return self._finish(tool.id, tool.id, refusal, True) if refusal_is_error else refusal
+        if policy == "ask" and not confirmed and not (self.confirm and self.confirm(tool.id, arguments)):
             return f"The user declined the call to {tool.id}. Do not repeat it unless asked again."
         blocked = self._blocked(tool.id, tool.id)
         if blocked:

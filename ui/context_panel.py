@@ -17,6 +17,7 @@ from ui.backup_menu import BackupMenu
 from ui.connection_panel import ConnectionPanel
 from ui.files_panel import FilesPanel
 from ui.memory_panel import MemoryPanel
+from ui.ssh_panel import SshPanel
 from ui.telegram_panel import TelegramPanel
 from ui.tools_panel import ToolsPanel
 from ui.web_panel import WebPanel
@@ -416,6 +417,9 @@ class ContextPanel(QWidget):
 
         self.agent_panel = AgentPanel(self.agent, self._identity)
         tabs.addTab(self.agent_panel, "Agent")
+
+        self.ssh_panel = SshPanel(lambda name, args: self.mcp.call("toolbox", name, args, 20))
+        tabs.addTab(self.ssh_panel, "SSH")
 
         self.telegram_panel = TelegramPanel()
         tabs.addTab(self.telegram_panel, "Telegram")

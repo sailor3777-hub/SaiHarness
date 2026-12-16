@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import QMainWindow, QSplitter, QStackedWidget
 
-from core import compact, db, diag, imagegen, images, llm, memory, subagent, vision
+from core import compact, db, diag, imagegen, images, llm, memory, ssh, subagent, vision
 from core.agent import hosttools
 from core.context_builder import build_messages, estimate_request_tokens
 from core.files import Selection
@@ -495,8 +495,10 @@ class MainWindow(QMainWindow):
         )
         if router is not None:
             router.confirm = lambda tool_id, args, cancel=thread.cancel_event: self.broker.ask(tool_id, args, cancel)
+            router.before_call = self._ssh_gate(thread.cancel_event, unattended)
             if agents:
-                router.delegate = self._delegator(thread, Catalog(enabled) if enabled else None, agents, policy)
+                router.delegate = self._delegator(thread, Catalog(enabled) if enabled else None, agents, policy,
+                                                  router.before_call)
         self.last_requests[self.chat_id] = {
             "url": conn["url"], "model": profile["base_model"], "temperature": profile["temperature"],
             "max_tokens": profile["max_tokens"], "messages": messages,
@@ -526,7 +528,17 @@ class MainWindow(QMainWindow):
         thread.start()
         return ""
 
-    def _delegator(self, thread: ChatStreamer, catalog: Catalog | None, agents: list, policy=None):
+    def _ssh_gate(self, cancel: threading.Event, unattended: bool):
+        """ToolRouter.before_call: before ssh_connect the app checks the server's host key and asks for a password in
+        its own window (core.ssh.gate); unattended runs (Telegram, the scheduler) get no window."""
+        def before_call(tool, arguments):
+            if tool.server != "toolbox" or tool.name != "ssh_connect":
+                return "", False, False
+            ask = None if unattended else (lambda info: self.broker.ask_ssh(info, cancel))
+            return ssh.gate(ssh.Store(db.DB_PATH), ssh.known_hosts_for(db.DB_PATH), arguments, ask)
+        return before_call
+
+    def _delegator(self, thread: ChatStreamer, catalog: Catalog | None, agents: list, policy=None, before_call=None):
         """delegate(agent, task) for this reply: runs in the reply thread, waits for the subagent and returns its result.
 
         The subagent gets the chat's tools and permissions (auto-approve included), the same Stop button, and asks for
@@ -542,6 +554,7 @@ class MainWindow(QMainWindow):
             setup = subagent.Setup(
                 manager=self.tools_panel.router_manager, catalog=catalog, policy_for=policy or self.tools_panel.effective_policy,
                 confirm=lambda who, tool_id, args: self.broker.ask(tool_id, args, thread.cancel_event, who=who),
+                before_call=before_call,
                 tools_text=lambda p: self._tools_text(p, catalog), cancel=thread.cancel_event,
                 progress=lambda text: thread.progress.emit(sid, text),
             )

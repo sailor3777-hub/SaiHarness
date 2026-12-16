@@ -962,5 +962,120 @@ def computer_wait(seconds: float = 2.0) -> str:
     return _computer_action(f"waited {seconds:g} s", "wait", seconds=float(seconds))
 
 
+# --- SSH (core/ssh.py): sessions live in this process while the app runs ---
+
+_ssh = None
+SSH_ACT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
+SSH_LOOK = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+
+
+def _ssh_manager():
+    global _ssh
+    if _ssh is None:
+        from core import ssh
+        db = os.environ.get("SAI_DB") or str(Path(__file__).resolve().parent / "data" / "saiharness.db")
+        _ssh = ssh.Manager(db)  # known_hosts: data/ssh next to the database, the same file the app's gate uses
+    return _ssh
+
+
+def _forget_old_ssh_sessions():
+    """At start: sessions published by an earlier run of this server are gone (the app's gate trusts that table)."""
+    db = os.environ.get("SAI_DB")
+    if not db or not Path(db).exists():
+        return
+    try:
+        con = sqlite3.connect(db, timeout=5)
+        try:
+            con.execute("DELETE FROM ssh_sessions")
+            con.commit()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass  # no table yet: nothing to forget
+
+
+@tool("Opens an SSH session to a Linux/Unix server and keeps it open while the app runs. host: the name of a host "
+      "saved on the SSH tab (ssh_hosts lists them) or an address (10.0.0.5, user@host, host:2222); user: the login "
+      "(needed for an unsaved address); port: 22 by default. Never pass or ask for a password: the app asks the user "
+      "in its own window when one is needed and shows the server's key fingerprint for confirmation. Then use ssh_run.",
+      SSH_ACT)
+def ssh_connect(host: str, user: str = "", port: int = 0) -> str:
+    return _ssh_manager().connect(host, user, port)
+
+
+@tool("Runs a command (bash, or sh where there is no bash) in an open SSH session and returns the exit code and output "
+      "(stdout and stderr together). session: its name from ssh_connect (may be left empty when only one is open). "
+      "cwd: the folder (empty: the session's current folder). `cd` is remembered between calls, variables are not. "
+      "stdin is closed and pagers are off; there is no terminal, so interactive programs (vim, top, less) do not work: "
+      "use their batch forms (top -bn1, apt-get -y). sudo works without -S: the harness gives it the password. Waits "
+      "up to 45 seconds; a longer command keeps running in the background: follow it with ssh_output, stop it with "
+      "ssh_stop. The user confirms every call.", SSH_ACT)
+def ssh_run(command: str, session: str = "", cwd: str = "") -> str:
+    return _ssh_manager().run(command, session, cwd)
+
+
+@tool("Reads the output of a command started by ssh_run: run_id from its reply, offset from the hint at the end of the "
+      "previous reply. Also shows whether it is still running or its exit code.", SSH_LOOK)
+def ssh_output(run_id: int, offset: int = 0) -> str:
+    return _ssh_manager().output(run_id, offset)
+
+
+@tool("Stops a command started by ssh_run that is still running (kills it and what it started on the server). "
+      "run_id from the ssh_run reply. The user confirms the call.", SSH_ACT)
+def ssh_stop(run_id: int) -> str:
+    return _ssh_manager().stop(run_id)
+
+
+@tool("Reads a text file on the server of an SSH session (a folder is listed instead): up to 10500 characters from "
+      "offset; a longer file ends with a hint which offset to read next. path: absolute, ~/..., or relative to the "
+      "session's current folder.", SSH_LOOK)
+def ssh_read(path: str, session: str = "", offset: int = 0) -> str:
+    return _ssh_manager().read(path, session, offset)
+
+
+@tool("Writes a text file on the server of an SSH session (config, script, code): content is the whole file text as "
+      "is, no escaping or heredocs. A new file is UTF-8 with LF line ends; an existing file keeps its encoding, line "
+      "ends and permissions and is not overwritten unless overwrite=true (the old one is kept as .bak); append=true "
+      "adds to the end. Missing folders are created. Files of root: write to /tmp, then ssh_run sudo cp.", SSH_ACT)
+def ssh_write(path: str, content: str, session: str = "", overwrite: bool = False, append: bool = False) -> str:
+    return _ssh_manager().write(path, content, session, overwrite, append)
+
+
+@tool("Copies a file from this computer (inside the allowed folders) to the server of an SSH session. remote_path: "
+      "a file or a folder on the server (empty: the session's current folder). Existing files are replaced only with "
+      "overwrite=true (the old one is kept as .bak). The user confirms the call.", SSH_ACT)
+def ssh_upload(local_path: str, remote_path: str = "", session: str = "", overwrite: bool = False) -> str:
+    try:
+        local = _allowed(local_path)
+    except ValueError as e:
+        return ERROR_PREFIX + str(e)
+    if not local.is_file():
+        return ERROR_PREFIX + f"{local} is not a file (pack a folder first, for example with Compress-Archive)."
+    return _ssh_manager().upload(local, remote_path, session, overwrite)
+
+
+@tool("Copies a file from the server of an SSH session to this computer. local_path: a file or folder here (absolute; "
+      "a relative one starts from the first allowed folder; missing folders are created). An existing file is "
+      "replaced only with overwrite=true (the old one is kept as .bak). The user confirms the call.", SSH_ACT)
+def ssh_download(remote_path: str, local_path: str = "", session: str = "", overwrite: bool = False) -> str:
+    target = _new_file_path(local_path) if local_path.strip() else _shell_default_dir()
+    if any(part in IGNORE_DIRS for part in target.parts):
+        return ERROR_PREFIX + "writing into service folders (.git, .venv, node_modules, ...) is not allowed."
+    return _ssh_manager().download(remote_path, target, session, overwrite)
+
+
+@tool("Lists the SSH hosts saved by the user (names to pass to ssh_connect) and the open sessions with their current "
+      "folders and running commands. No passwords are shown.", READ_ONLY)
+def ssh_hosts() -> str:
+    return _ssh_manager().describe()
+
+
+@tool("Closes an SSH session (commands still running in it are stopped). session: its name; empty when only one is "
+      "open.", ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True))  # harmless: runs without asking
+def ssh_close(session: str = "") -> str:
+    return _ssh_manager().close(session)
+
+
 if __name__ == "__main__":
+    _forget_old_ssh_sessions()
     mcp.run("stdio")

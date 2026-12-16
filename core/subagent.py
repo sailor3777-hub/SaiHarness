@@ -66,6 +66,7 @@ class Setup:
     catalog: object = None                        # core.tools.Catalog of the chat's tools; None: no tools
     policy_for: Callable | None = None            # the chat's effective policy (auto-approve applied)
     confirm: Callable | None = None               # confirm(agent, tool_id, arguments) -> bool
+    before_call: Callable | None = None           # ToolRouter.before_call of the chat (ssh_connect's window)
     tools_text: Callable | None = None            # tools_text(profile) -> the catalog block for that profile
     cancel: threading.Event = field(default_factory=threading.Event)
     progress: Callable | None = None              # progress(text): a status line for the window
@@ -87,6 +88,7 @@ def run(profile, connection, task: str, setup: Setup) -> tuple[str, bool]:
     router = None
     if catalog is not None:
         router = ToolRouter(setup.manager, catalog, policy_for=setup.policy_for)
+        router.before_call = setup.before_call
         if setup.confirm is not None:
             router.confirm = lambda tool_id, args: setup.confirm(name, tool_id, args)
     catalog_text = setup.tools_text(profile) if (setup.tools_text and catalog is not None) else ""
