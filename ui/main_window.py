@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import QMainWindow, QSplitter, QStackedWidget
 
-from core import compact, db, diag, imagegen, images, llm, memory, ssh, subagent, vision
+from core import agent_loop, compact, db, diag, imagegen, images, llm, memory, ssh, subagent, vision
 from core.agent import hosttools
 from core.context_builder import build_messages, estimate_request_tokens
 from core.files import Selection
@@ -763,6 +763,9 @@ class MainWindow(QMainWindow):
             return
         s["thread"].cancel()
         self.stream = None
+        looped = agent_loop.LOOP_NOTICE in s["notice"]
+        if looped:  # the agent loop stopped a degenerate repetition: save the text without the repeated tail
+            s["content"], s["reasoning"] = agent_loop.trim_repetition(s["content"]), agent_loop.trim_repetition(s["reasoning"])
         has_text = bool(s["content"] or s["reasoning"])
         # a reply that arrived as reasoning: save it as the answer, otherwise it would disappear from the model's history
         promoted = not error and not stopped and llm.answer_in_reasoning(s["content"], s["reasoning"], s["notice"])
@@ -772,7 +775,7 @@ class MainWindow(QMainWindow):
             db.add_message(s["chat_id"], "assistant", s["content"], s["reasoning"])
         if s["chat_id"] == self.chat_id:
             self.chat_view.end_live(keep=has_text)
-            if promoted and db.get_chat(s["chat_id"]) is not None:
+            if (promoted or looped) and db.get_chat(s["chat_id"]) is not None:
                 self.chat_view.set_messages(db.list_messages(s["chat_id"]))
         # an error, a stop or an empty reply stays in the history as a "System" line (it is not sent to the model)
         if error:

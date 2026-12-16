@@ -34,6 +34,16 @@ STUCK_NUDGE = ("The tool {tool} returned the same error several times in a row, 
 REPEAT_NUDGE = ("You kept making the same {tool} call with the same arguments and kept getting the same result, "
                 "so tools are now disabled. Reply to the user in plain text: what you found, what works, what does "
                 "not, and what is still unclear.")
+# A degenerate loop: the model streams the same short piece over and over ("ReadReadRead…") until max_tokens.
+# The tail of the text is checked while it streams; a unit of up to LOOP_MAX_UNIT characters repeated at least
+# LOOP_MIN_REPEATS times over at least LOOP_MIN_SPAN characters stops the request. The saved text keeps the
+# start of the loop (LOOP_KEEP units) and "…".
+LOOP_MIN_SPAN = 1200
+LOOP_MIN_REPEATS = 12
+LOOP_MAX_UNIT = 200
+LOOP_CHECK_EVERY = 100  # characters between checks
+LOOP_KEEP = 3
+LOOP_NOTICE = "The model got stuck repeating the same text, the reply was stopped"
 STEP_TEXT = 300    # characters of the model's text per step in the live step log (data/steps.log)
 STEP_ARGS = 400    # characters of a call's arguments
 STEP_RESULT = 300  # characters of a call's result
@@ -55,6 +65,45 @@ def stopped_at_colon(content: str, reasoning: str) -> bool:
         return False
     text = text.rstrip("*_` \n")  # "**Plan:**" ends with a colon too
     return text.endswith((":", "："))
+
+
+def repetition_tail(text: str) -> tuple[int, int]:
+    """(unit length, length of the repeated tail) when the text ends in a degenerate loop, else (0, 0)."""
+    n = len(text)
+    if n < LOOP_MIN_SPAN:
+        return 0, 0
+    for unit in range(1, min(LOOP_MAX_UNIT, n // LOOP_MIN_REPEATS) + 1):
+        span = max(LOOP_MIN_SPAN, LOOP_MIN_REPEATS * unit)
+        if span > n:
+            break
+        tail = text[n - span:]
+        if tail[unit:] == tail[:-unit]:  # equal to itself shifted by one unit: periodic
+            start = n - span
+            while start >= unit and text[start - unit:start] == text[start:start + unit]:
+                start -= unit
+            return unit, n - start
+    return 0, 0
+
+
+def trim_repetition(text: str) -> str:
+    """The text with a degenerate repeated tail cut down to its first LOOP_KEEP units and "…"."""
+    unit, span = repetition_tail(text)
+    if not unit:
+        return text
+    return text[:len(text) - span + unit * LOOP_KEEP].rstrip() + " …"
+
+
+class _LoopWatch:
+    """Watches the streamed content and reasoning for a degenerate loop."""
+
+    def __init__(self):
+        self.checked = {"content": 0, "reasoning": 0}
+
+    def looping(self, kind: str, text: str) -> bool:
+        if len(text) - self.checked.get(kind, 0) < LOOP_CHECK_EVERY:
+            return False
+        self.checked[kind] = len(text)
+        return repetition_tail(text)[0] > 0
 
 
 def _join(head: str, tail: str) -> str:
@@ -170,6 +219,13 @@ class AgentLoop:
             messages[index] = {"role": "user", "content": SCREENSHOT_GONE}
         self._shot_messages = self._shot_messages[-KEEP_SCREENSHOTS:]
 
+    def _stop_loop(self, step):
+        """The streamed text went into a degenerate loop: cut it down, tell the window (it trims its copy by the
+        same rule when the reply ends, ui.main_window._finish) and log it."""
+        self.content, self.reasoning = trim_repetition(self.content), trim_repetition(self.reasoning)
+        self.on_delta("notice", LOOP_NOTICE)
+        diag.step(self.log_tag, f"STOPPED #{step}: the model was repeating the same text; the reply was cut")
+
     def run(self, messages: list) -> bool:
         messages = list(messages)
         use_tools = bool(self.tools and self.router)
@@ -180,22 +236,32 @@ class AgentLoop:
             self.content = self.reasoning = ""
             calls = blocks = None
             cut = False
-            for kind, payload in self._request(messages, self.tools if use_tools else None):
-                if self.cancel.is_set():
-                    return False
-                if kind == "tool_calls":
-                    calls = payload
-                    continue
-                if kind == llm.PROVIDER_BLOCKS:  # Anthropic: the turn with its thinking, sent back unchanged
-                    blocks = payload
-                    continue
-                if kind == "content":
-                    self.content += payload
-                elif kind == "reasoning":
-                    self.reasoning += payload
-                elif kind == "notice" and payload == llm.LENGTH_NOTICE:
-                    cut = True
-                self.on_delta(kind, payload)
+            watch = _LoopWatch()
+            stream = self._request(messages, self.tools if use_tools else None)
+            try:
+                for kind, payload in stream:
+                    if self.cancel.is_set():
+                        return False
+                    if kind == "tool_calls":
+                        calls = payload
+                        continue
+                    if kind == llm.PROVIDER_BLOCKS:  # Anthropic: the turn with its thinking, sent back unchanged
+                        blocks = payload
+                        continue
+                    if kind == "content":
+                        self.content += payload
+                    elif kind == "reasoning":
+                        self.reasoning += payload
+                    elif kind == "notice" and payload == llm.LENGTH_NOTICE:
+                        cut = True
+                    self.on_delta(kind, payload)
+                    if kind in ("content", "reasoning") and watch.looping(kind, getattr(self, kind)):
+                        self._stop_loop(step_no)
+                        calls = blocks = None
+                        cut = True  # no colon nudge: the reply is over
+                        break
+            finally:
+                stream.close()  # a stopped stream closes the connection: the server stops generating
             if self.cancel.is_set():
                 return False
             if not calls and not blocks and use_tools:  # the model wrote the call as text: LM Studio did not recognize it
@@ -276,15 +342,23 @@ class AgentLoop:
             messages.append({"role": "user", "content": LIMIT_NUDGE})
             diag.step(self.log_tag, f"STOPPED: the step limit ({self.max_steps}) is reached; asking for a summary")
         self.content = self.reasoning = ""
-        for kind, payload in self._request(messages, None):
-            if self.cancel.is_set():
-                return False
-            if kind == "content":
-                self.content += payload
-            elif kind == "reasoning":
-                self.reasoning += payload
-            if kind in ("content", "reasoning", "notice"):
-                self.on_delta(kind, payload)
+        watch = _LoopWatch()
+        stream = self._request(messages, None)
+        try:
+            for kind, payload in stream:
+                if self.cancel.is_set():
+                    return False
+                if kind == "content":
+                    self.content += payload
+                elif kind == "reasoning":
+                    self.reasoning += payload
+                if kind in ("content", "reasoning", "notice"):
+                    self.on_delta(kind, payload)
+                if kind in ("content", "reasoning") and watch.looping(kind, getattr(self, kind)):
+                    self._stop_loop("summary")
+                    break
+        finally:
+            stream.close()
         # a colon nudge on the last step: its text is still on the screen, so it stays in the answer too
         self.content = _join(carry_content, self.content)
         self.reasoning = _join(carry_reasoning, self.reasoning)
