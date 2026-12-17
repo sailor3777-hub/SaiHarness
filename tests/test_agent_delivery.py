@@ -132,6 +132,30 @@ if _fake.poll() is None:
 proc = run_uninstaller(_inst)
 check("uninstaller on a clean host does nothing", proc.returncode == 0 and "Nothing to do" in proc.stdout,
       proc.stdout + proc.stderr)
+
+# --- a re-install drops the old agent and its certificate ---------------------
+# Only the installer's reset block runs (the rest installs Python packages and a logon task).
+_reset = script.split("# --- reset: begin", 1)[1].split("\n", 1)[1].split("# --- reset: end", 1)[0]
+_inst = _ps / "SaiHarnessAgent"
+(_inst / "pkg" / "core" / "agent").mkdir(parents=True)
+(_inst / "pkg" / "core" / "agent" / "agent_host.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+for _f in ("client_cert.pem", "client_key.pem", "ca_cert.pem"):
+    (_inst / _f).write_text("old", encoding="ascii")
+_fake = subprocess.Popen([sys.executable, str(_inst / "pkg" / "core" / "agent" / "agent_host.py"), "--dir", str(_inst)])
+time.sleep(0.5)
+(_ps / "reset.ps1").write_text(f"$ErrorActionPreference = 'Stop'\n$InstallDir = '{_inst}'\n{_reset}", encoding="utf-8-sig")
+proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_ps / "reset.ps1")],
+                      capture_output=True, text=True, timeout=60)
+check("re-install reset succeeds", proc.returncode == 0, proc.stdout + proc.stderr)
+check("re-install stops the running agent", wait_until(lambda: _fake.poll() is not None, 10))
+check("re-install removes the old certificate and key",
+      not (_inst / "client_cert.pem").exists() and not (_inst / "client_key.pem").exists())
+check("re-install keeps the rest of the folder", (_inst / "ca_cert.pem").exists())
+if _fake.poll() is None:
+    _fake.kill()
+proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_ps / "reset.ps1")],
+                      capture_output=True, text=True, timeout=60)
+check("reset on a fresh folder does nothing and succeeds", proc.returncode == 0, proc.stdout + proc.stderr)
 shutil.rmtree(_ps, ignore_errors=True)
 
 # --- core.files does not import core.docs at import time -------------------

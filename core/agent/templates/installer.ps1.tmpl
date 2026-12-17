@@ -5,6 +5,9 @@
 # works exactly once: after the first successful enrollment it is burned and this
 # script can no longer enroll.
 #
+# Running it again on a host with an earlier install stops that agent and replaces
+# its certificate: the host enrolls anew with this script's token.
+#
 # Run on the target host (PowerShell):
 #   powershell -ExecutionPolicy Bypass -File installer.ps1
 
@@ -21,6 +24,30 @@ $PackageB64 = '{{PACKAGE_B64}}'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'SaiHarnessAgent'
 $PkgDir = Join-Path $InstallDir 'pkg'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+# --- reset: begin (a re-install over an old one; tests run this block alone)
+# Stop an agent still running from this folder: it would keep retrying with the old
+# certificate next to the new one. taskkill writes to stderr when a venv launcher's
+# child already went down with it, which 'Stop' would turn into an error.
+$ErrorActionPreference = 'Continue'
+Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object {
+    $_.CommandLine -and $_.CommandLine -like '*agent_host.py*' -and $_.CommandLine -like "*$InstallDir*"
+} | ForEach-Object {
+    & taskkill.exe /PID $_.ProcessId /T /F 2>&1 | Out-Null
+    Write-Host "Stopped the running agent (pid $($_.ProcessId))."
+}
+$ErrorActionPreference = 'Stop'
+# This installer carries a new enrollment token, so the identity of an earlier install
+# is dropped: with its certificate still here the agent would skip enrolling and keep
+# connecting with a certificate the main harness no longer knows.
+foreach ($F in @('client_cert.pem', 'client_key.pem')) {
+    $P = Join-Path $InstallDir $F
+    for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $P); $i++) {
+        try { Remove-Item -LiteralPath $P -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (Test-Path -LiteralPath $P) { throw "Could not remove the old $F in $InstallDir (in use?). Close the agent and re-run." }
+}
+# --- reset: end
 
 # Pinned CA: the agent trusts only this authority and talks to no one else.
 Set-Content -Path (Join-Path $InstallDir 'ca_cert.pem') -Value $CaCert -Encoding ascii
