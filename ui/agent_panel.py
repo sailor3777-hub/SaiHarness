@@ -122,8 +122,13 @@ class AgentPanel(QWidget):
         return token
 
     def revoke(self, agent_id: int) -> bool:
+        """Block the agent and drop its live connection (the bridge only checks the
+        registry when a host connects, so an open session would otherwise go on)."""
         with closing(self._registry()) as reg:
+            row = reg.get(agent_id)
             done = reg.revoke(agent_id)
+        if done and row is not None and self.agent is not None:
+            self.agent.disconnect(row["name"])
         self.refresh()
         return done
 
@@ -211,27 +216,34 @@ class AgentPanel(QWidget):
             "(saved next to the installer; the installer also leaves uninstall.ps1 in the agent's folder).",
         )
 
-    def _revoke_selected(self):
+    def _selected(self):
+        """(id, name) of the selected agent, read at once: the 2 s refresh rebuilds the
+        rows, so an item kept across a dialog may already be deleted when it closes."""
         item = self.tree.currentItem()
         if item is None:
+            return None, ""
+        return item.data(0, ID_ROLE), item.text(0)
+
+    def _revoke_selected(self):
+        agent_id, name = self._selected()
+        if agent_id is None:
             return
-        name = item.text(0)
         if QMessageBox.question(self, "Revoke agent",
-                                f"Revoke \"{name}\"? Its certificate will stop being accepted.") == QMessageBox.Yes:
-            self.revoke(item.data(0, ID_ROLE))
+                                f"Revoke \"{name}\"? Its certificate will stop being accepted "
+                                "and its connection is dropped.") == QMessageBox.Yes:
+            self.revoke(agent_id)
 
     def _delete_selected(self):
-        item = self.tree.currentItem()
-        if item is None:
+        agent_id, name = self._selected()
+        if agent_id is None:
             return
-        name = item.text(0)
         if QMessageBox.question(self, "Delete agent",
                                 f"Delete \"{name}\"? It is disconnected and removed from the list; "
                                 "the host must be reinstalled to connect again.\n\n"
                                 "This does not touch the host itself: to remove the agent there, run "
                                 f"{installer.UNINSTALLER_NAME} on it (it is saved next to the installers, "
                                 "and a copy is in %LOCALAPPDATA%\\SaiHarnessAgent\\uninstall.ps1).") == QMessageBox.Yes:
-            self.delete(item.data(0, ID_ROLE))
+            self.delete(agent_id)
 
     def showEvent(self, event):
         super().showEvent(event)

@@ -78,6 +78,43 @@ check("no host tools while nothing is connected", agent_mgr.all_tools() == [])
 panel.stop_listener()
 check("listener stops", not agent_mgr.is_running())
 
+# the 2 s timer rebuilds the rows while the confirmation is open: the handler must
+# still act on the agent chosen before the dialog (it used to read a deleted item)
+import ui.agent_panel as agent_panel_mod
+from PySide6.QtWidgets import QMessageBox
+
+
+def _question_with_refresh(*_a, **_k):
+    panel.refresh()
+    return QMessageBox.Yes
+
+
+agent_panel_mod.QMessageBox.question = _question_with_refresh
+panel.refresh()
+beta_item = next(panel.tree.topLevelItem(i) for i in range(panel.tree.topLevelItemCount())
+                 if panel.tree.topLevelItem(i).text(0) == "beta")
+panel.tree.setCurrentItem(beta_item)
+try:
+    panel._revoke_selected()
+    raised = ""
+except RuntimeError as e:
+    raised = str(e)
+with sqlite3.connect(db.DB_PATH) as conn:
+    beta_row = Registry(conn).get_by_name("beta")
+check("revoke works when the list is refreshed during the question",
+      not raised and beta_row["status"] == "revoked", raised)
+panel.tree.setCurrentItem(next(panel.tree.topLevelItem(i) for i in range(panel.tree.topLevelItemCount())
+                               if panel.tree.topLevelItem(i).text(0) == "beta"))
+try:
+    panel._delete_selected()
+    raised = ""
+except RuntimeError as e:
+    raised = str(e)
+with sqlite3.connect(db.DB_PATH) as conn:
+    check("delete works when the list is refreshed during the question",
+          not raised and Registry(conn).get_by_name("beta") is None, raised)
+panel.create_agent("beta", out_beta)  # put it back for the checks below
+
 check("revoke blocks the agent", panel.revoke(agent_id))
 with sqlite3.connect(db.DB_PATH) as conn:
     check("registry shows the agent revoked", Registry(conn).get(agent_id)["status"] == "revoked")
