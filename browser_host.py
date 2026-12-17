@@ -7,6 +7,7 @@ line per connection, and are run one at a time. Profile (cookies, logins, storag
 data/browser, downloads go to the user's Downloads folder. No address restrictions: it is the user's own browser.
 """
 import argparse
+import copy
 import faulthandler
 import json
 import os
@@ -94,12 +95,41 @@ def to_url(text: str) -> QUrl:
     return QUrl(SEARCH_URL + QUrl.toPercentEncoding(text).data().decode())
 
 
+def cert_site(url: QUrl) -> str:
+    """What an allowed invalid certificate is remembered by: host and port (Chrome does the same)."""
+    return f"{url.host().lower()}:{url.port(443)}"
+
+
 class Page(QWebEnginePage):
     """JavaScript dialogs and file pickers do not block the agent: while it is active they are answered at once."""
 
     def __init__(self, profile, host, parent):
         super().__init__(profile, parent)
         self.host = host
+        self.certificateError.connect(self._certificate_error)
+
+    def _certificate_error(self, error):
+        """An invalid certificate: Chromium's default is to refuse the page. The user may go on anyway (a device on
+        the local network with a self-signed certificate); the agent may not, it is told to ask the user."""
+        url = error.url()
+        site = cert_site(url)
+        host = url.host().lower()
+        if self.host.shields_upgraded(host):
+            error.rejectCertificate()   # our own https upgrade: View._finished falls back to http
+            return
+        if error.isOverridable() and site in self.host.cert_allowed:
+            error.acceptCertificate()
+            return
+        if not error.isMainFrame():
+            error.rejectCertificate()   # a frame or resource of a page: only the page itself can be allowed
+            return
+        if error.isOverridable():
+            error.defer()               # the load waits until the user answers in the warning bar
+        view = self.parent()
+        # a copy: the object of the signal may be a temporary, the copy shares the pending decision
+        view.cert_error = {"error": copy.copy(error), "site": site, "url": url.toString(),
+                           "text": error.description() or error.type().name, "overridable": error.isOverridable()}
+        self.host.cert_changed(view)
 
     def javaScriptAlert(self, origin, msg):
         if self.host.agent_active():
@@ -132,6 +162,7 @@ class View(QWebEngineView):
         self.host = host
         self.loading = False
         self.progress = 100
+        self.cert_error: dict | None = None   # an invalid certificate waiting for the user's answer
         # the Python object must stay referenced: if only C++ holds the page, the overrides above are lost and a
         # JavaScript alert opens a modal box that blocks every command until someone closes it
         self._page = Page(host.profile, host, self)
@@ -142,9 +173,16 @@ class View(QWebEngineView):
 
     def _started(self):
         self.loading = True
+        if self.cert_error is not None:   # a new navigation: the old question is gone
+            self.cert_error = None
+            self.host.cert_changed(self)
 
     def _finished(self, ok):
         self.loading = False
+        if self.cert_error is not None and (ok or self.cert_error["overridable"]):
+            # loaded, or the deferred navigation was dropped (another address): the question is gone
+            self.cert_error = None
+            self.host.cert_changed(self)
         url = self.url()
         host = url.host().lower()
         # the https upgrade failed (no https on this site): back to http, and not upgraded again in this run
@@ -217,6 +255,8 @@ class BrowserWindow(QMainWindow):
         self.shields = Shields(self.dir / "filters", seed_dirs=(ROOT / "offline" / "filters",),
                                log=lambda text: print(text, file=sys.stderr, flush=True))
         self.upgraded: set[str] = set()   # hosts whose page was switched to https by the shields
+        self.cert_allowed: set[str] = set()   # "host:port" whose invalid certificate the user accepted (this run)
+        self.agent_call = False            # the command being run came from the agent
         self.interceptor = ShieldInterceptor(self)
         self.profile.setUrlRequestInterceptor(self.interceptor)
         self.profile.cookieStore().setCookieFilter(self._cookie_allowed)
@@ -300,12 +340,30 @@ class BrowserWindow(QMainWindow):
         row.addWidget(self.pause_btn)
         self.banner.hide()
 
+        # an invalid certificate of the current tab's page: the user decides (Chrome's "Proceed to … (unsafe)")
+        self.cert_bar = QFrame()
+        self.cert_bar.setStyleSheet("QFrame{background:#8a4b00;} QLabel{color:white;} QPushButton{padding:2px 10px;}")
+        row = QHBoxLayout(self.cert_bar)
+        row.setContentsMargins(8, 3, 8, 3)
+        self.cert_label = QLabel()
+        self.cert_label.setWordWrap(True)
+        self.cert_go_btn = QPushButton("Proceed (unsafe)")
+        self.cert_go_btn.setToolTip("Open the page anyway; the certificate is accepted for this address until the "
+                                    "browser is closed")
+        self.cert_go_btn.clicked.connect(lambda: self.cert_answer(True))
+        self.cert_back_btn = QPushButton("Don't open")
+        self.cert_back_btn.clicked.connect(lambda: self.cert_answer(False))
+        row.addWidget(self.cert_label, 1)
+        row.addWidget(self.cert_go_btn)
+        row.addWidget(self.cert_back_btn)
+        self.cert_bar.hide()
+
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
         self.tabs.setMovable(True)
         self.tabs.setDocumentMode(True)
         self.tabs.tabCloseRequested.connect(self.close_tab)
-        self.tabs.currentChanged.connect(lambda _i: self._sync_address())
+        self.tabs.currentChanged.connect(lambda _i: (self._sync_address(), self._refresh_cert_bar()))
         plus = QToolButton(text="+", toolTip="New tab (Ctrl+T)")
         plus.clicked.connect(lambda: (self.new_tab(HOME), self.address.setFocus()))
         self.tabs.setCornerWidget(plus, Qt.TopRightCorner)
@@ -315,6 +373,7 @@ class BrowserWindow(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         col.addWidget(self.banner)
+        col.addWidget(self.cert_bar)
         col.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
         self.statusBar()
@@ -390,6 +449,68 @@ class BrowserWindow(QMainWindow):
         url = v.url().toString()
         self.address.setText("" if url == HOME else url)
         self.setWindowTitle(f"{v.title()} — {APP_TITLE}" if v.title() else APP_TITLE)
+
+    # --- invalid certificates ---
+
+    def shields_upgraded(self, host: str) -> bool:
+        """The page is on https only because the shields upgraded it: a bad certificate means "go back to http"."""
+        return host in self.upgraded and host not in self.shields.http_only
+
+    def cert_changed(self, view: View):
+        if view is self.view():
+            self._refresh_cert_bar()
+        err = view.cert_error
+        if err is not None and self.agent_active():
+            self.note(self._cert_note(err))
+
+    @staticmethod
+    def _cert_note(err: dict) -> str:
+        if err["overridable"]:
+            return (f"the certificate of {err['url']} is not valid ({err['text']}); the page is not shown. Only the "
+                    "user can decide to open it anyway (\"Proceed\" in the browser window): ask the user, do not "
+                    "try to get around it")
+        return (f"the certificate of {err['url']} is not valid ({err['text']}) and this site does not allow "
+                "going on anyway; tell the user")
+
+    def _refresh_cert_bar(self):
+        v = self.view()
+        err = v.cert_error if v is not None else None
+        if err is None:
+            self.cert_bar.hide()
+            return
+        site = err["site"].removesuffix(":443")
+        if err["overridable"]:
+            self.cert_label.setText(f"⚠ The certificate of {site} is not valid: {err['text']}. Someone may be "
+                                    "impersonating the site. Go on only if you know this server (for example a "
+                                    "device on your own network).")
+            self.cert_go_btn.setText(f"Proceed to {site} (unsafe)")
+        else:
+            self.cert_label.setText(f"⚠ The certificate of {site} is not valid: {err['text']}. This site does not "
+                                    "allow going on (HSTS or a revoked certificate).")
+        self.cert_go_btn.setVisible(err["overridable"])
+        self.cert_back_btn.setText("Don't open" if err["overridable"] else "Close")
+        self.cert_bar.show()
+
+    def cert_answer(self, proceed: bool, view: View | None = None):
+        """The user's answer to the current tab's certificate question."""
+        v = view or self.view()
+        err = v.cert_error if v is not None else None
+        if err is None:
+            return
+        v.cert_error = None
+        self._refresh_cert_bar()
+        if not err["overridable"]:
+            return
+        try:
+            if proceed:
+                self.cert_allowed.add(err["site"])
+                err["error"].acceptCertificate()
+                self.statusBar().showMessage(f"Invalid certificate accepted for {err['site']} until the browser "
+                                             "is closed", 10000)
+            else:
+                err["error"].rejectCertificate()
+        except RuntimeError:   # the navigation is already gone
+            pass
 
     # --- shields ---
 
@@ -592,6 +713,7 @@ class BrowserWindow(QMainWindow):
                 self.showNormal()
             self._refresh_banner()
         self.notes = []
+        self.agent_call = agent
         try:
             result = handler(**args)
         except CommandError as e:
@@ -637,7 +759,7 @@ class BrowserWindow(QMainWindow):
         """After an action: give a navigation time to start, then wait until loading ends and the page settles."""
         self._sleep(first_ms)
         deadline = time.monotonic() + timeout
-        while self.view().loading and time.monotonic() < deadline:
+        while self.view().loading and self.view().cert_error is None and time.monotonic() < deadline:
             self._sleep(100)
         self._sleep(250)
 
@@ -656,6 +778,11 @@ class BrowserWindow(QMainWindow):
         v = self.view()
         state = {"url": v.url().toString(), "title": v.title(), "loading": v.loading,
                  "tab": self.tabs.currentIndex(), "tabs": self.tabs.count()}
+        if v.cert_error is not None:
+            state["certificate_error"] = v.cert_error["text"]
+            note = self._cert_note(v.cert_error)
+            if note not in self.notes:
+                self.notes.append(note)
         try:
             state.update(self._js(page_js.SCROLL_STATE, 3))
         except CommandError:
@@ -702,6 +829,18 @@ class BrowserWindow(QMainWindow):
         return {"site": site, "enabled": self.shields.enabled_for(site) if site else True,
                 "engine": self.shields.engine is not None, "error": self.shields.error,
                 "blocked": self.shields.blocked.get(site, 0), "off_sites": self.shields.settings.get("off_sites", [])}
+
+    def cmd_certificate(self, proceed: bool = False):
+        """The user's own answer to the current tab's invalid certificate (the window's buttons; tests). Never the
+        agent's: accepting a certificate is the user's decision."""
+        if self.agent_call:
+            raise CommandError("only the user can accept an invalid certificate, in the browser window")
+        v = self.view()
+        if v.cert_error is None:
+            raise CommandError("the current tab has no certificate question")
+        self.cert_answer(bool(proceed), v)
+        self._wait_page(300)
+        return self._state()
 
     def cmd_status(self):
         return {**self._state(), "paused": self.paused, "auto_allow": self.auto_allow.isChecked()}

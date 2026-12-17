@@ -90,6 +90,31 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{server.server_address[1]}"
 
 
+def https_server():
+    """The same pages over https with a fresh self-signed certificate (like a device on the local network)."""
+    import datetime
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SaiHarness test device")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=30)).sign(key, hashes.SHA256()))
+    pem = DATA / f"cert_{x509.random_serial_number()}.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"https://127.0.0.1:{srv.server_address[1]}"
+
+
 def find(snap, name):
     return next((e for e in snap["elements"] if name in (e.get("name") or "") or name == e.get("placeholder")), None)
 
@@ -234,6 +259,35 @@ try:
     check("tool browser_tabs", "Tabs (* = active" in out, out)
     out = ts.browser_key("ctrl+")
     check("tool browser_key with a bad key is an error", out.startswith(ts.ERROR_PREFIX), out)
+
+    # --- invalid certificate: the page waits for the user's answer; the agent cannot accept it ---
+    client.call(DATA, "tabs", {"switch_to": 0})
+    bad, BAD = https_server()
+    t0 = time.monotonic()
+    state = client.call(DATA, "open", {"url": BAD + "/"})
+    check("bad certificate: reported at once, not after the load timeout",
+          state.get("certificate_error") and time.monotonic() - t0 < 15, (state, time.monotonic() - t0))
+    check("bad certificate: the agent is told to ask the user",
+          any("Only the user" in n for n in state.get("notes", [])), state.get("notes"))
+    try:
+        client.call(DATA, "certificate", {"proceed": True})
+        check("bad certificate: the agent cannot accept it", False, "accepted")
+    except client.BrowserError as e:
+        check("bad certificate: the agent cannot accept it", "only the user" in str(e), str(e))
+    state = client.call(DATA, "certificate", {"proceed": True}, agent=False)
+    check("bad certificate: the user proceeds, the page loads",
+          state.get("title") == "Start" and not state.get("certificate_error"), state)
+    state = client.call(DATA, "open", {"url": BAD + "/next"})
+    check("bad certificate: accepted for the address until the browser closes",
+          state.get("title") == "Next" and not state.get("certificate_error"), state)
+    bad2, BAD2 = https_server()
+    state = client.call(DATA, "open", {"url": BAD2 + "/"})
+    check("bad certificate: another port asks again", state.get("certificate_error"), state)
+    state = client.call(DATA, "certificate", {"proceed": False}, agent=False)
+    check("bad certificate: refused, the page is not shown",
+          not state.get("certificate_error") and state.get("title") != "Start", state)
+    bad.shutdown()
+    bad2.shutdown()
 finally:
     try:
         client.call(DATA, "quit", agent=False, timeout=10)
